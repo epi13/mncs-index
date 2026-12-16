@@ -11,6 +11,9 @@ permissions:
 jobs:
   kernel-study:
     runs-on: ubuntu-latest
+    env:
+      # source-study resolves the pinned language standard library through this root.
+      MNCS_LIBRARY_PATH: ${{ github.workspace }}/mncs-language/library
     steps:
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -56,6 +59,8 @@ jobs:
   pytest:
     runs-on: ubuntu-latest
     needs: kernel-study
+    env:
+      MNCS_LIBRARY_PATH: ${{ github.workspace }}/mncs-language/library
     steps:
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
