@@ -87,9 +87,11 @@ views) cannot back per-window hashing (16k calls/MB). Either a fast
 digest primitive or an explicit non-goal with a bridging contract.
 Deletes: host SHA-256 cross-check in the canonical-hash path.
 
-**B2. PRESS-005 — `u64` traversal domains.** Still MNB101 (whole-file
-span). Forces ~8x call amplification (byte windows vs word kernels)
-and a host scale-out layer maintained beside every kernel spec.
+**B2. PRESS-005 — `u64` traversal domains.** Still unsupported below
+Profile 0.13; the pinned Profile 0.18 executor now reports MNE194 at the
+offending domain span (historical MNB101 replaced). It forces ~8x call
+amplification (byte windows vs word kernels) and a host scale-out layer
+maintained beside every kernel spec.
 Deletes: window-shredding + per-window verdict-table application in
 the pipeline (every mirrored rule stays differentially tested until
 then — `tests/test_differential.py`).

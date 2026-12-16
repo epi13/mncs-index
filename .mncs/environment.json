@@ -1,0 +1,20 @@
+{
+  "name": "mncs-index-development",
+  "working_checkout": "current",
+  "workspace_scope": {
+    "kind": "workspace",
+    "repositories": [
+      "mncs-index"
+    ]
+  },
+  "intent": {
+    "goal": "Develop and verify the MNCS Index's deterministic discovery, ranking, relation, traversal, and query structures.",
+    "repositories": [
+      "mncs-index"
+    ],
+    "constraints": [
+      "Preserve unrelated user changes and foreign work; use isolated registered checkouts for development.",
+      "Keep host implementation limits and MNCS implementation evidence distinct, and preserve PASS, FAIL, and UNKNOWN accurately."
+    ]
+  }
+}

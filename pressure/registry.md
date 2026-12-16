@@ -230,6 +230,12 @@ RFC 0026 (persistence) `NONE` (`docs/rfc-conformance.md` in mncs-language).
   `traversal-u64-domain.mncs`: still MNB101 with the same whole-file
   span (start 0, end 615). No traversal-domain change in any new
   profile (0.11 adds nesting + counted index only; 0.12 adds float).
+- Pinned-executor recheck 2026-12-16 (`mncs-language` revision
+  `cc37d8cffdb9e83a6541a339681034916d36ad73`, Source Profile 0.18):
+  `u64` traversal remains unsupported under the reproducer's 0.8 header,
+  but the compiler now reports MNE194 at the offending `u64` domain span
+  (line 12, column 20); the historical MNB101 path has been replaced.
+  CI pins MNE194 as the current expected diagnostic.
 - Acceptance-test-after-language-fix: the unmodified reproducer
   elaborates cleanly and `over_u64_4([1,2,3,4])` returns 10; assert
   `tests/test_differential.py` passes with byte windows widened to a
@@ -477,6 +483,11 @@ RFC 0026 (persistence) `NONE` (`docs/rfc-conformance.md` in mncs-language).
   (Contrast: MNE147 now points at the inner `iterate`, lines
   12/column 9 — nesting diagnostics are precise; domain diagnostics
   are not.)
+- Pinned-executor recheck 2026-12-16 (`mncs-language` revision
+  `cc37d8cffdb9e83a6541a339681034916d36ad73`): the u64 restriction now
+  produces MNE194 at the offending domain span, so the whole-file
+  diagnostic symptom is resolved. The broader eligibility rule still
+  needs a documented list of supported traversal element types.
 - Acceptance-test-after-language-fix: the unmodified reproducer
   reports MNB101 with a span covering only the offending `iterate`
   domain expression, and a documented domain-eligibility rule lists
