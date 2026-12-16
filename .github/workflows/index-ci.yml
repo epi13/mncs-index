@@ -44,17 +44,48 @@ jobs:
             mncs-language/target/debug/mncs source-study "$kernel" --node-id "ci-${kernel//\//-}" \
               | python3 -c "import json,sys; d=json.load(sys.stdin); errs=[x for x in d['diagnostics'] if x.get('severity')=='error' or str(x.get('code',''))[:3] in ('MNE','MNB','MNP')]; assert not errs, errs; print('$kernel: clean')"
           done
-      - name: Check pressure reproducers fail as documented
-        # Reproducers must fail elaboration (non-zero exit); swallow that
-        # so grep alone decides whether the documented diagnostic appears.
+      - name: Check pressure probes against pinned Language behavior
         run: |
           set -euo pipefail
-          { mncs-language/target/debug/mncs source-study pressure/reproducers/traversal-u64-domain.mncs --node-id ci || true; } \
-            | grep -q MNB101
-          { mncs-language/target/debug/mncs source-study pressure/reproducers/int-bitwise-xor.mncs --node-id ci || true; } \
-            | grep -q MNE103
-          { mncs-language/target/debug/mncs source-study pressure/reproducers/nested-iterate.mncs --node-id ci || true; } \
-            | grep -q MNE147
+          python3 - <<'PY'
+          import json
+          import subprocess
+          import sys
+
+          cases = (
+              ("pressure/reproducers/traversal-u64-domain.mncs", {"MNE194"}),
+              ("pressure/reproducers/int-bitwise-xor.mncs", set()),
+              ("pressure/reproducers/nested-iterate.mncs", {"MNE147"}),
+          )
+          for source, expected_errors in cases:
+              result = subprocess.run(
+                  ["mncs-language/target/debug/mncs", "source-study", source, "--node-id", "ci"],
+                  check=False,
+                  capture_output=True,
+                  text=True,
+              )
+              try:
+                  report = json.loads(result.stdout)
+              except json.JSONDecodeError as error:
+                  raise SystemExit(
+                      f"{source}: source-study emitted invalid JSON; exit={result.returncode}; "
+                      f"stderr={result.stderr.strip()!r}"
+                  ) from error
+              errors = [
+                  diagnostic for diagnostic in report.get("diagnostics", [])
+                  if diagnostic.get("severity") == "error"
+              ]
+              codes = {str(diagnostic.get("code")) for diagnostic in errors}
+              print(f"{source}: exit={result.returncode}; error codes={sorted(codes)}")
+              if expected_errors:
+                  if result.returncode == 0 or not expected_errors.intersection(codes):
+                      raise SystemExit(
+                          f"{source}: expected one of {sorted(expected_errors)}; "
+                          f"observed {sorted(codes)}"
+                      )
+              elif result.returncode != 0 or errors:
+                  raise SystemExit(f"{source}: expected clean elaboration; observed {sorted(codes)}")
+          PY
 
   pytest:
     runs-on: ubuntu-latest

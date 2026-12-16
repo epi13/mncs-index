@@ -1,9 +1,11 @@
 mncs 0.8;
 
-// PRESS-003 reproducer: `u64` sequences cannot be `iterate` domains.
+// PRESS-005 reproducer: `u64` sequences cannot be `iterate` domains below
+// Source Profile 0.13. This Profile 0.8 case now reports MNE194 at the
+// offending `u64` domain; MNB101 was the historical model-stage diagnostic.
 // The `[i64; 4]` and `[byte; 4]` variants elaborate cleanly; both `u64`
-// variants fail with MNB101 ("sequence traversal domain must name a
-// resolvable element type"). There is no documented list of traversable
+// variants fail with MNE194 ("u64 sequence traversal domains require source
+// profile 0.13 or later"). There is no complete list of traversable
 // element types, so word-oriented kernels (u64 packing) are unusable and
 // mncs-index folds bytes one window (64 B) at a time instead.
 module pressure.u64_traversal;
