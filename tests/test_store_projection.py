@@ -10,6 +10,7 @@ from mncs_index.store_feed import (
     StoreCommit,
     StoreFeed,
     StoreRelation,
+    StoreProjectionState,
 )
 
 
@@ -118,3 +119,90 @@ def test_store_native_encoder_roundtrip():
             row = StoreRelation.decode(raw)
             assert (row.relation_type, row.source, row.target, row.generation,
                     row.provenance, row.ordinal, row.metadata_type, row.metadata_root) == values
+
+
+def test_projection_replay_and_feed_coverage():
+    import struct
+    from dataclasses import replace
+    import pytest
+
+    def receipt(key, observed, previous=bytes(32)):
+        return StoreProjectionState.decode(struct.pack(
+            ">4s32sQQQQ32s32s", b"PJ\x01\x00", key, 500, observed, 1, 0,
+            b"e"*32, previous))
+
+    a, b = b"a"*32, b"b"*32
+    old, other = receipt(a, 499), receipt(b, 500)
+    new = receipt(a, 500, b"h"*32)
+    first = replace(_commit(1, [_relation(1, b"s"*12, b"t"*12, 1, 1)]),
+                    projections=(other, old))
+    second = replace(_commit(2, []), projections=(new,))
+    index = DerivedStoreIndex.rebuild([first])
+    initial = index.query_projections()
+    assert initial.complete and initial.projections == (old, other)
+    assert not old.is_current and other.is_current
+    assert not index.query_projections(b"x"*32).projections
+    index.observe_store_generation(2)
+    assert not index.query_projections(b).complete
+    before = index.query_projections()
+    for rows in [(old, new), (replace(new, verification=0),)]:
+        with pytest.raises(ValueError):
+            index.apply(replace(second, projections=rows))
+        assert index.query_projections() == before
+    with pytest.raises(ValueError):
+        DerivedStoreIndex.rebuild([first, first])
+    index.apply(second)
+    result = index.query_projections()
+    assert result == DerivedStoreIndex.rebuild([second, first]).query_projections()
+    assert result.result_identity != initial.result_identity
+    assert index.query_projections(a).projections == (new,)
+    assert result.as_projection()["projections"][0]["supersedes"] == (b"h"*32).hex()
+    assert index.relations == first.relations
+    index.destroy()
+    assert not index.query_projections().projections
+    for raw in (new.raw[:-1], new.raw+b"x", b"PJ\x02\x00"+new.raw[4:],
+                new.raw[:4]+bytes(32)+new.raw[36:]):
+        with pytest.raises(ValueError):
+            StoreProjectionState.decode(raw)
+
+
+def test_native_projection_corpus(tmp_path):
+    import json
+    import os
+    from pathlib import Path
+    import subprocess
+    import pytest
+
+    root = Path(__file__).resolve().parents[2]
+    store = root / "mncs-store"
+    corpus = store / "tests/corpora/projection-corpus.json"
+    binary = os.getenv("MNCS_BIN", str(root / "mncs-language/target/debug/mncs"))
+    if not corpus.exists() or not Path(binary).is_file():
+        pytest.skip("requires sibling Store and Language binary")
+    run = subprocess.run([binary, "experiment", "run", str(store / "src/store/projection.mncs"),
+                          "--backend", "research-bytecode", "--corpus", str(corpus),
+                          "--output-dir", str(tmp_path / "out")],
+                         capture_output=True, check=True)
+    cases = {c["case_id"]: c for c in json.loads(run.stdout)["cases"]}
+
+    def wire(value):
+        return bytes(v["byte"]["value"] for v in value["sequence"]["values"])
+
+    for case in json.loads(corpus.read_text())["cases"]:
+        native = cases[case["id"]]
+        assert native["expectation_met"]
+        request = case["request"]
+        fn = request["target"]["function"]
+        args = request["arguments"]
+        value = native["returned"][0]
+        if fn == "encode_fields":
+            row = StoreProjectionState.decode(wire(value))
+            assert (row.projection, row.evidence, row.supersedes) == tuple(
+                wire(args[i]) for i in (0, 5, 6))
+            assert (row.canonical_generation, row.observed_generation,
+                    row.verification, row.status) == tuple(a["integer"]["value"] for a in args[1:5])
+        elif fn == "is_current":
+            assert StoreProjectionState.decode(wire(args[0])).is_current == value["boolean"]["value"]
+        elif fn == "validate_exact" and value["integer"]["value"]:
+            with pytest.raises(ValueError):
+                StoreProjectionState.decode(wire(args[0]))

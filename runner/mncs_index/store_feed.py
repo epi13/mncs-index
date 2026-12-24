@@ -9,6 +9,7 @@ rebuild it from the same Store commit feed and relation objects.
 from __future__ import annotations
 
 import hashlib
+import struct
 from dataclasses import dataclass
 
 
@@ -16,6 +17,7 @@ LEGACY_RELATION_SIZE = 80
 RELATION_SIZE = 172
 FEED_SIZE = 56
 PROVENANCE_SIZE = 112
+PROJECTION_SIZE = 132
 
 
 @dataclass(frozen=True)
@@ -116,12 +118,79 @@ class StoreFeed:
 
 
 @dataclass(frozen=True)
+class StoreProjectionState:
+    """Transport view of store.projection.v1. Generations belong to the producer."""
+
+    projection: bytes
+    canonical_generation: int
+    observed_generation: int
+    verification: int
+    status: int
+    evidence: bytes
+    supersedes: bytes
+    raw: bytes
+
+    @classmethod
+    def decode(cls, raw: bytes) -> "StoreProjectionState":
+        raw = bytes(raw)
+        if len(raw) != PROJECTION_SIZE or raw[:4] != b"PJ\x01\x00":
+            raise ValueError("invalid Store projection header or width")
+        state = cls(*struct.unpack_from(">32sQQQQ32s32s", raw, 4), raw)
+        if not any(state.projection) or state.verification > 2 or state.status > 4:
+            raise ValueError("invalid Store projection identity or codes")
+        return state
+
+    @property
+    def is_current(self) -> bool:
+        """Mirror Store's receipt verdict independently of Index feed coverage."""
+        return (self.observed_generation == self.canonical_generation
+                and self.status == 0 and self.verification == 1)
+
+
+@dataclass(frozen=True)
+class ProjectionQuery:
+    store_generation: int
+    index_through_generation: int
+    freshness: str
+    complete: bool
+    result_identity: str
+    projections: tuple[StoreProjectionState, ...]
+
+    def as_projection(self) -> dict:
+        return {
+            "source_authority": "store.projection.v1",
+            "store_generation": self.store_generation,
+            "index_through_generation": self.index_through_generation,
+            "freshness": self.freshness,
+            "complete": self.complete,
+            "result_identity": self.result_identity,
+            "projections": [{
+                "projection": row.projection.hex(),
+                "canonical_generation": row.canonical_generation,
+                "observed_generation": row.observed_generation,
+                "verification": row.verification,
+                "status": row.status,
+                "evidence": row.evidence.hex(),
+                "supersedes": row.supersedes.hex() if any(row.supersedes) else None,
+                "receipt_current": row.is_current,
+            } for row in self.projections],
+        }
+
+
+@dataclass(frozen=True)
 class StoreCommit:
     feed: StoreFeed
     relations: tuple[StoreRelation, ...] = ()
     provenance: tuple[StoreProvenance, ...] = ()
+    projections: tuple[StoreProjectionState, ...] = ()
 
     def validate(self) -> None:
+        seen = {}
+        for row in self.projections:
+            if StoreProjectionState.decode(row.raw) != row:
+                raise ValueError("Store projection fields disagree with bytes")
+            if seen.setdefault(row.projection, row) != row:
+                raise ValueError("conflicting projection states in one generation")
         if self.feed.relation_count != len(self.relations):
             raise ValueError("Store feed relation count does not match commit")
         if self.feed.provenance_count != len(self.provenance):
@@ -179,6 +248,7 @@ class DerivedStoreIndex:
     """Disposable relation projection with explicit Store generation state."""
 
     def __init__(self) -> None:
+        self._projections: dict[bytes, StoreProjectionState] = {}
         self._relations: dict[tuple[bytes, bytes, bytes, int], StoreRelation] = {}
         self.store_generation = 0
         self.index_through_generation = 0
@@ -192,10 +262,13 @@ class DerivedStoreIndex:
 
     def _accept(self, commit: StoreCommit, replace: bool) -> None:
         commit.validate()
-        if commit.feed.generation < self.index_through_generation:
+        if not replace and commit.feed.generation <= self.index_through_generation:
             raise ValueError("Store commits must advance monotonically")
         if replace:
             self._relations.clear()
+            self._projections.clear()
+        for row in commit.projections:
+            self._projections[row.projection] = row
         for relation in commit.relations:
             self._relations[relation.identity] = relation
         self.index_through_generation = commit.feed.generation
@@ -216,12 +289,28 @@ class DerivedStoreIndex:
     def destroy(self) -> None:
         """Drop all derived state; canonical Store records are unaffected."""
         self._relations.clear()
+        self._projections.clear()
         self.index_through_generation = 0
         self.store_generation = 0
 
     @property
     def relations(self) -> tuple[StoreRelation, ...]:
         return tuple(sorted(self._relations.values(), key=lambda r: r.identity))
+
+    def query_projections(self, projection: bytes | None = None) -> ProjectionQuery:
+        if projection is None:
+            hits = tuple(self._projections[key] for key in sorted(self._projections))
+        else:
+            if not isinstance(projection, bytes) or len(projection) != 32 or not any(projection):
+                raise ValueError("expected a nonzero 32-byte projection identity")
+            row = self._projections.get(projection)
+            hits = () if row is None else (row,)
+        freshness, complete = _freshness(self.index_through_generation, self.store_generation)
+        digest = hashlib.sha256(b"mncs-index/projection-v1\0")
+        for row in hits:
+            digest.update(row.raw)
+        return ProjectionQuery(self.store_generation, self.index_through_generation,
+                               freshness, complete, digest.hexdigest(), hits)
 
     def query_relations(
         self,
