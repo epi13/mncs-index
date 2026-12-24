@@ -78,3 +78,43 @@ def test_store_feed_kernel_agrees_with_projection(kernels):
     assert kernels.store_through_generation(9, 8) == 2
     assert kernels.store_complete(7, 7) is True
     assert kernels.store_complete(7, 8) is False
+
+
+def test_mixed_store_versions_and_metadata():
+    import pytest
+    key = b"k" * 32
+    src, dst = b"s" * 12, b"d" * 12
+    base = (b"MR\x02\0" + key + src + dst + (7).to_bytes(8, "big")
+            + b"p" * 32 + (3).to_bytes(8, "big"))
+    raw = base + b"m" * 32 + b"r" * 32
+    typed = StoreRelation.decode(raw)
+    old = _relation(1, src, dst, 7, 3)
+    index = DerivedStoreIndex.rebuild([_commit(7, [typed, old])])
+    assert index.query_relations(kind=1).relations == (old,)
+    result = index.query_relations(relation_type=key, source=src, target=dst)
+    assert result.relations == (typed,)
+    assert result.as_projection()["relations"][0]["metadata_root"] == (b"r"*32).hex()
+    assert StoreRelation.decode(base + bytes(64)).metadata_type is None
+    assert index.relations == (old, typed)
+    assert index.query_relations().result_identity == DerivedStoreIndex.rebuild(
+        [_commit(7, [old, typed])]).query_relations().result_identity
+    for invalid in (raw[:-1], raw + b"x", raw[:3]+b"x"+raw[4:],
+                    raw[:4]+bytes(32)+raw[36:], base+bytes(32)+b"m"*32,
+                    base+b"m"*32+bytes(32)):
+        with pytest.raises(ValueError):
+            StoreRelation.decode(invalid)
+    with pytest.raises(ValueError):
+        index.query_relations(kind=1, relation_type=key)
+
+
+def test_store_native_encoder_roundtrip():
+    import pytest
+    session = pytest.importorskip("mncs_store.session")
+    with session.StoreSession() as store:
+        for metadata in [(None, None), (b"m" * 32, b"r" * 32)]:
+            values = (b"k"*32, b"s"*12, b"t"*12, 7, b"p"*32, 3, *metadata)
+            raw = store.encode_relation(*values)
+            assert store.validate_relation(raw) == 7
+            row = StoreRelation.decode(raw)
+            assert (row.relation_type, row.source, row.target, row.generation,
+                    row.provenance, row.ordinal, row.metadata_type, row.metadata_root) == values

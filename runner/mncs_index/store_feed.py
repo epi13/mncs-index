@@ -12,33 +12,44 @@ import hashlib
 from dataclasses import dataclass
 
 
-RELATION_SIZE = 80
+LEGACY_RELATION_SIZE = 80
+RELATION_SIZE = 172
 FEED_SIZE = 56
 PROVENANCE_SIZE = 112
 
 
 @dataclass(frozen=True)
 class StoreRelation:
-    kind: int
+    kind: int | None
     source: bytes
     target: bytes
     generation: int
     provenance: bytes
     ordinal: int
     raw: bytes
+    relation_type: bytes | None = None
+    metadata_type: bytes | None = None
+    metadata_root: bytes | None = None
 
     @classmethod
     def decode(cls, raw: bytes) -> "StoreRelation":
         raw = bytes(raw)
-        if (
-            len(raw) != RELATION_SIZE
-            or raw[:4] != b"MR\x01\x00"
-            or raw[5:8] != b"\x00\x00\x00"
-            or raw[4] not in (1, 2, 3, 4)
-        ):
-            raise ValueError("invalid store.relationship.v1 record")
-        if raw[4] not in (1, 2, 3, 4) or raw[5:8] != b"\0\0\0":
-            raise ValueError("invalid Store relation kind/reserved bytes")
+        if len(raw) == RELATION_SIZE and raw[:4] == b"MR\x02\x00":
+            relation_type = raw[4:36]
+            metadata_type, metadata_root = raw[108:140], raw[140:172]
+            if not any(relation_type) or any(metadata_type) != any(metadata_root):
+                raise ValueError("invalid store.relationship.v2 identity or metadata pair")
+            return cls(
+                kind=None, source=raw[36:48], target=raw[48:60],
+                generation=int.from_bytes(raw[60:68], "big"),
+                provenance=raw[68:100], ordinal=int.from_bytes(raw[100:108], "big"),
+                raw=raw, relation_type=relation_type,
+                metadata_type=metadata_type if any(metadata_type) else None,
+                metadata_root=metadata_root if any(metadata_root) else None,
+            )
+        if (len(raw) != LEGACY_RELATION_SIZE or raw[:4] != b"MR\x01\x00"
+                or raw[5:8] != bytes(3) or raw[4] not in (1, 2, 3, 4)):
+            raise ValueError("invalid or unsupported Store relation")
         return cls(
             kind=raw[4],
             source=raw[8:20],
@@ -50,8 +61,8 @@ class StoreRelation:
         )
 
     @property
-    def identity(self) -> tuple[int, bytes, bytes, int]:
-        return (self.kind, self.source, self.target, self.ordinal)
+    def identity(self) -> tuple[bytes, bytes, bytes, int]:
+        return (self.raw[:36] if self.relation_type else self.raw[:8], self.source, self.target, self.ordinal)
 
 
 @dataclass(frozen=True)
@@ -140,7 +151,11 @@ class DerivedQuery:
             "result_identity": self.result_identity,
             "relations": [
                 {
-                    "kind": r.kind,
+                    **({"kind": r.kind} if r.relation_type is None else {
+                        "relation_type": r.relation_type.hex(),
+                        "metadata_type": r.metadata_type.hex() if r.metadata_type else None,
+                        "metadata_root": r.metadata_root.hex() if r.metadata_root else None,
+                    }),
                     "source_identity": r.source.hex(),
                     "target_identity": r.target.hex(),
                     "generation": r.generation,
@@ -164,7 +179,7 @@ class DerivedStoreIndex:
     """Disposable relation projection with explicit Store generation state."""
 
     def __init__(self) -> None:
-        self._relations: dict[tuple[int, bytes, bytes, int], StoreRelation] = {}
+        self._relations: dict[tuple[bytes, bytes, bytes, int], StoreRelation] = {}
         self.store_generation = 0
         self.index_through_generation = 0
 
@@ -214,19 +229,27 @@ class DerivedStoreIndex:
         target: bytes | None = None,
         source: bytes | None = None,
         kind: int | None = None,
+        relation_type: bytes | None = None,
     ) -> DerivedQuery:
         freshness, complete = _freshness(
             self.index_through_generation, self.store_generation
         )
+        if relation_type is not None and (
+            kind is not None or not isinstance(relation_type, bytes)
+            or len(relation_type) != 32 or not any(relation_type)
+        ):
+            raise ValueError("select a legacy kind or one nonzero relation type")
         hits = tuple(
             relation
             for relation in self.relations
             if (target is None or relation.target == bytes(target))
             and (source is None or relation.source == bytes(source))
             and (kind is None or relation.kind == kind)
+            and (relation_type is None or relation.relation_type == relation_type)
         )
         result_identity = hashlib.sha256(
-            b"mncs-index/result-v1\0" + b"".join(r.raw for r in hits)
+            (b"mncs-index/result-v2\0" if any(r.relation_type for r in hits)
+             else b"mncs-index/result-v1\0") + b"".join(r.raw for r in hits)
         ).hexdigest()
         return DerivedQuery(
             store_generation=self.store_generation,
