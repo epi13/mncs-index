@@ -1,0 +1,74 @@
+mncs 0.13;
+
+// mncs.index.partition.v1 — bounded native admission and merge policy for
+// distributed partition consumption (Rights & Provenance Phase IV-D / PRESS-019).
+//
+// Verdicts:
+//   check_generation:
+//     0 = match, 1 = stale (delivered < expected), 2 = future (delivered > expected)
+//   admit_delivery:
+//     0 = admit (first valid delivery within row budget)
+//     1 = duplicate_idempotent (already received with identical digest)
+//     2 = conflict (already received with differing digest)
+//     3 = stale (delivered_generation < expected_generation)
+//     4 = future (delivered_generation > expected_generation)
+//     5 = over_budget (row_count > max_rows)
+//   merge_completeness:
+//     0 = complete, 1 = incomplete, 2 = invalid_conflict, 3 = empty
+module mncs.index.partition.v1;
+
+fn check_generation(expected_generation: u64, delivered_generation: u64) -> (verdict: u64) {
+    if delivered_generation == expected_generation {
+        return 0;
+    }
+    if delivered_generation < expected_generation {
+        return 1;
+    }
+    return 2;
+}
+
+fn admit_delivery(
+    expected_generation: u64,
+    delivered_generation: u64,
+    already_received: bool,
+    hash_matches: bool,
+    row_count: u64,
+    max_rows: u64,
+) -> (verdict: u64) {
+    if delivered_generation < expected_generation {
+        return 3;
+    }
+    if delivered_generation > expected_generation {
+        return 4;
+    }
+    if row_count > max_rows {
+        return 5;
+    }
+    if already_received {
+        if hash_matches {
+            return 1;
+        }
+        return 2;
+    }
+    return 0;
+}
+
+fn merge_completeness(
+    expected_partitions: u64,
+    received_partitions: u64,
+    conflict_count: u64,
+) -> (verdict: u64) {
+    if conflict_count > 0 {
+        return 2;
+    }
+    if received_partitions > expected_partitions {
+        return 2;
+    }
+    if expected_partitions == 0 {
+        return 3;
+    }
+    if received_partitions < expected_partitions {
+        return 1;
+    }
+    return 0;
+}

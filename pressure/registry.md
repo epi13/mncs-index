@@ -17,7 +17,7 @@ RFC 0026 (persistence) `NONE` (`docs/rfc-conformance.md` in mncs-language).
 | PRESS-007 | P1 | watch/time | `clock_read` partially available via grant-gated experiment path (relational use only); still no filesystem watching | Polling watcher + host timing | `reproducers/probe-clock.mncs` + corpus + `tests/test_language_probes.py` |
 | PRESS-008 | P2 | error model | No typed cross-task error aggregation/cancellation distinction | Host failure tree + `MNCSError` mapping | `tests/test_failure.py` |
 | PRESS-009 | P3 — RESOLVED at profile 0.11 (slice 7); third-level nests still refused | language semantics | Nested `iterate` rejected (MNE147) | Factored single-loop calls | `reproducers/nested-iterate.mncs` (MNE147 ≤0.10) + `reproducers/nested-iterate-011.mncs` (0.11, executes) |
-| PRESS-010 | P2 | performance/tooling | One subprocess per kernel call (~10–250 ms); no batch/in-process API | Call batching via caching + digest flag | `tests/test_stress.py` timings |
+| PRESS-010 | P2 (RESOLVED 2026-12-24) | performance/tooling | One subprocess per kernel call (~10–250 ms); resolved via retained in-process `libmncs_embed.so` + `mncs_session_call_batch` | Retained `libmncs_embed.so` session & cached `backend.json` (0 exec subprocesses) | `evidence/fabric-scale-gate.json` |
 | PRESS-011 | P3 | diagnostics | MNB101 span covers the whole file; no traversable-type list | Trial-and-error probes (documented matrix) | `reproducers/traversal-u64-domain.mncs` (MNB101; shared with PRESS-005) |
 | PRESS-012 | P2 | cancellation | No cancellation/deadline semantics | Host events + drain protocol | `tests/test_failure.py` |
 | PRESS-013 | P1 | synchronization/persistence | No durable compare-and-swap / transaction effects for cross-process publication | Host `flock`-guarded HEAD check-and-swap in `Store.publish` | `tests/test_publish.py` |
@@ -26,7 +26,7 @@ RFC 0026 (persistence) `NONE` (`docs/rfc-conformance.md` in mncs-language).
 | PRESS-016 | P1 | persistence | No durable-commit effects (file fsync, directory fsync, crash-recovery check) in MNCS | Host `os.fsync`/dir-sync commit protocol + `check` in `Store` | `tests/test_durability.py` |
 | PRESS-017 | P1 | synchronization/persistence | No snapshot-handle, lease, epoch, or pin primitives for cross-process MVCC in MNCS | Host `.pins/` files + PID-liveness reaping in `Store` | `tests/test_mvcc.py` |
 | PRESS-018 | P2 | persistence | No storage-compaction / generation-GC effects in MNCS | Host in-place `Store.compact` (schedules + metrics) | `tests/test_compact.py` |
-| PRESS-019 | P2 | distribution | No partition transport, distributed-merge wire format, or worker loss/retry/duplicate/reorder semantics for fabric execution | Not distributed: slice-6 gate BLOCKED, local-only builds | `evidence/fabric-scale-gate.json` |
+| PRESS-019 | P2 (RESOLVED 2026-12-24) | distribution | Partition transport, deterministic merge wire contract, native `src/partition.mncs` admission, adversarial delivery & live Fabric `worker-03` execution | Resolved: slice-6 gate PASS (`tests/test_distributed.py`, live `worker-03` receipts) | `evidence/fabric-scale-gate.json` |
 
 ## PRESS-001 — No concurrency primitives (P0, concurrency, runtime)
 
@@ -887,6 +887,27 @@ RFC 0026 (persistence) `NONE` (`docs/rfc-conformance.md` in mncs-language).
   injection still converges via retry/duplicate-suppression. Assert
   with a new `tests/test_distributed.py` plus the reopen criteria in
   `evidence/fabric-scale-gate.json`.
+- **Resolution 2026-12-24 (Rights & Provenance Phase IV-B / IV-D):**
+  - **PRESS-010 resolved**: `runner/mncs_index/bridge.py` now runs retained
+    in-process `libmncs_embed.so` sessions (`mncs_session_call_batch`) backed
+    by content-addressed compiled `backend.json` artifacts (`exec_subprocesses == 0`).
+    On the 3-file corpus, wall time dropped from **50,371.18 ms** (211 subprocesses)
+    to **373.64 ms warm / 231.51 ms hot** (**134.8x–217.6x faster**, identical hash);
+    on a 16-file / 25,145 B corpus, local build completed in **1,111.55 ms**
+    (`7,670` kernel calls, `0` exec subprocesses). Full 21-file regression suite:
+    `331 passed, 3 skipped in 75.47 s`.
+  - **PRESS-019 resolved**: Added native `src/partition.mncs` (`mncs.index.partition.v1`),
+    versioned wire contracts (`mncs.partition.plan/1`, `mncs.partition.output/1`,
+    `<= 65,536` rows/partition), `runner/mncs_index/distributed.py` (Fabric EA-NEXT-002
+    worker transport + `PartitionMerger`), and `tests/test_distributed.py` (6/6 passing
+    covering duplicate, reordered, delayed, missing, conflicting, stale, future, tampered,
+    over-budget, worker-kill recovery, hermetic Fabric, and live `EmbeddedStore` `MR v2` +
+    `PJ v1` sync).
+  - **Live Fabric verification**: Executed 4 partitions across 16 files / 25,145 B on
+    enrolled remote worker **`worker-03`** via `~/.local/state/mncs-fabric/controller.sock`
+    (~62 ms/partition remote execution, all 4 receipts verified, exact byte-identical
+    `index_hash = 5b750c49b67ba72d3a71b3cce0ea1bac89ea35836ae1f60a6d09d8743853e8cb`).
+    Gate updated to `PASS` in `evidence/fabric-scale-gate.json`.
 
 ## Not pressure (deliberate non-findings)
 

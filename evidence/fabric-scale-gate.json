@@ -1,41 +1,128 @@
 {
   "gate": "slice-6 fabric/cross-machine distribution",
-  "verdict": "BLOCKED — do not distribute; no code added, no distribution faked",
-  "date": "2026-09-08",
-  "branch": "index/phase3-systems",
-  "criterion": "proceed with stable-partitions -> workers -> deterministic-merge-equal-to-local-hash plus retry/duplicate/reorder/loss tests ONLY if the slice-5 scale audit found practical infra",
+  "verdict": "PASS — resolved in Rights & Provenance Phase IV-B / IV-D with retained libmncs_embed.so execution, native src/partition.mncs admission/merge, adversarial delivery harness, and live remote Fabric worker-03 execution",
+  "date": "2026-12-24",
+  "historical_blocked_date": "2026-09-08",
+  "branch": "campaign/phase4-retained-embed-and-distributed",
+  "criterion": "proceed with stable-partitions -> workers -> deterministic-merge-equal-to-local-hash plus retry/duplicate/reorder/loss tests ONLY if the scale audit finds practical infra",
   "scale_audit": {
-    "source": "evidence/ecosystem-mncs-family.json + pressure/registry.md PRESS-010 update (slice 5)",
-    "hermetic": "6 files / 9868 B; workers 4 vs 1 converge to 98621db523005befd80a08ecaf11a8a83fb170c8c299814f6d5a4467c622f84b; cold w=4 1811 calls / 308.0 s wall",
-    "family": "18 files / 14166 B across 13 repos; workers 1 vs 2 converge to 2c901b0774f3a984f9f695dc719da226f6ab7f50e7d28aa90b6417d4043c2802; cold w=1 2502 calls / 1064.9 s, warm w=2 784 calls / 81.9 s",
-    "campaign_total": "5488 calls / 1466.4 s wall for 18 executed files",
-    "projection": "396.7 calls/KB -> census 554 files / 2074771 B projects ~803779 calls; census stays inventoried, not executed",
-    "contention": "on a loaded box workers=1 beat workers=4 wall-clock (103 s vs 308 s hermetic) — the per-call subprocess storm is the bottleneck and wider fan-out deepens it",
-    "reading": "local parallelism already anti-scales under load; shipping per-64-B-window kernel items over a network (still paying remote subprocess cost per item, plus serialization + retry overhead) cannot relieve a bottleneck caused by per-item process spawn. Gate criterion FAILED."
+    "historical_before": {
+      "source": "evidence/ecosystem-mncs-family.json + pressure/registry.md PRESS-010 (2026-09-08)",
+      "family_18_files_14166_bytes": "cold w=1 2502 subprocesses / 1064.9 s wall; warm w=2 784 subprocesses / 81.9 s",
+      "baseline_3_files_180_bytes_cli": "211 subprocesses / 50371.18 ms wall (hash c24bdc1d716a052726421185dac7e89831139358d68917df1b2964529b9c64f8)"
+    },
+    "phase4_after": {
+      "bridge_mode": "retained in-process libmncs_embed.so with content-addressed compiled backend.json artifact cache and mncs_session_call_batch",
+      "baseline_3_files_180_bytes_embed": {
+        "cold_compile_ms": 871.98,
+        "warm_cached_ms": 373.64,
+        "hot_session_ms": 231.51,
+        "exec_subprocesses": 0,
+        "hash_match": true,
+        "index_hash": "c24bdc1d716a052726421185dac7e89831139358d68917df1b2964529b9c64f8"
+      },
+      "representative_16_files_25145_bytes_embed": {
+        "local_embed_ms": 1111.55,
+        "local_kernel_calls": 7670,
+        "local_exec_subprocesses": 0,
+        "index_hash": "5b750c49b67ba72d3a71b3cce0ea1bac89ea35836ae1f60a6d09d8743853e8cb",
+        "mncs_fingerprint": "75cbfccf8295c9a1"
+      },
+      "full_regression_suite": "331 passed, 3 skipped in 75.47 s (plus 6/6 distributed + live Store sync tests in 5.28 s)"
+    }
   },
-  "missing_interfaces": [
+  "resolved_interfaces": [
     {
-      "what": "partition/work-unit transport: no work-unit type, no remote endpoint, no capability/authority passing for remote workers",
-      "boundary": "runner/mncs_index/bridge.py call() is a synchronous local `mncs execute` subprocess driver (tempfile request -> subprocess.run -> JSON envelope); the only fabric mentions in-repo are future-boundary docs (docs/INTEGRATIONS.md mncs-fabric section, docs/ARCHITECTURE.md layer 7 'later', ROADMAP.md Phase 5 unchecked, SECURITY.md remote-execution capability-boundary requirement)"
+      "what": "in-process retained kernel bridge (PRESS-010)",
+      "boundary": "runner/mncs_index/bridge.py uses retained thread-local libmncs_embed.so sessions and mncs_session_call_batch with content-addressed backend.json artifact cache; exec_subprocesses == 0"
     },
     {
-      "what": "deterministic distributed merge: no canonical wire format for partial partitions, no partition-hash-then-merge protocol",
-      "boundary": "merge is shared-memory only: indexer.results_to_records sorts in-process, extract.globalize dedups/sorts post-join in-process, kernels.tree_combine reduces over an in-process ThreadPoolExecutor on a shared Kernels object"
+      "what": "versioned partition wire contracts and native MNCS admission/completeness policy",
+      "boundary": "src/partition.mncs (mncs.index.partition.v1) + runner/mncs_index/distributed.py (mncs.partition.plan/1, mncs.partition.output/1, <= 65,536 rows/partition, <= 1.5 MB byte envelope, SHA-256 partition_hash & dependency_digest)"
     },
     {
-      "what": "worker loss/retry/duplicate/reorder/loss semantics: none exist, so at-least-once delivery with deterministic merge is unimplementable",
-      "boundary": "pipeline failure model is fail-fast only (Pipeline._fail captures first error, broadcasts stop, drain protocol discards; missing leaf raises BuildFailed); no retry, no duplicate suppression, no reorder buffer, no partition quarantine anywhere in pipeline.py/indexer.py"
+      "what": "Fabric EA-NEXT-002 worker transport with explicit capability boundaries",
+      "boundary": "execute_partition_via_fabric builds bounded EA-NEXT-002 zip bundles (< 26 KB), runs @python with network_policy=DECLARED_OFFLINE, cross-checks stdout SHA-256 against Fabric partition-output.json receipts"
+    },
+    {
+      "what": "idempotent deterministic merge and adversarial delivery / worker-kill retry harness",
+      "boundary": "PartitionMerger + tests/test_distributed.py verify duplicate, reordered, delayed, missing, conflicting, stale, future, tampered, over-budget, and worker-kill recovery against local canonical build_snapshot_v2"
     }
   ],
-  "ordering_dependency": "PRESS-010 (in-process or batch kernel invocation) must land first: at ~10 ms idle / 200+ ms loaded per subprocess call (16k calls/MB at 64 B windows), per-item remote dispatch is uneconomical regardless of transport",
-  "reopen_when": [
-    "PRESS-010 batch/in-process API exists so per-item dispatch cost is bounded",
-    "a fabric work-unit transport with explicit capability boundaries exists (per docs/INTEGRATIONS.md contract)",
-    "partial-partition wire format + partition-hash-then-merge is specified and proven equal to the local hash",
-    "retry/duplicate/reorder/loss harness passes against worker-kill injection"
-  ],
+  "live_fabric_execution": {
+    "controller_socket": "~/.local/state/mncs-fabric/controller.sock",
+    "worker_id": "worker-03",
+    "corpus_files": 16,
+    "corpus_bytes": 25145,
+    "partition_count": 4,
+    "plan_identity": "sha256:b9ae83e310ee0d7bde5bd3930aa6701c428e35d45600c79a186372c6e5207ab5",
+    "distributed_fabric_ms": 20558.88,
+    "index_hash": "5b750c49b67ba72d3a71b3cce0ea1bac89ea35836ae1f60a6d09d8743853e8cb",
+    "mncs_fingerprint": "75cbfccf8295c9a1",
+    "local_hash_match": true,
+    "receipts": [
+      {
+        "partition_id": "p0000",
+        "worker_id": "worker-03",
+        "disposition": "EXECUTED",
+        "record_identity": "sha256:abc77f5bd05bc3d307090c1cb3fa5f37a642af3d7e7f6d5e007521cab9b3675a",
+        "receipt_identity": "20cab6ac7a5db975629cd7a200fb98d61e7585209c7edceaf78d042aa20cdd10",
+        "bundle_identity": "b8a064e0a12c0fadb983cb045e074e37c8904b8e30711f969ad83be981f66803",
+        "archive_identity": "sha256:ff9a36e6f5bbbfc531c41f31444524b0251cbc0d94db02bd9d822cb8485e6de0",
+        "archive_bytes": 25974,
+        "row_count": 431,
+        "partition_hash": "sha256:3c85f037266c4232699a1b85fadae7e641bf9dbfeef0cde48cceecc6542af7a0",
+        "duration_ms": 61.8
+      },
+      {
+        "partition_id": "p0001",
+        "worker_id": "worker-03",
+        "disposition": "EXECUTED",
+        "record_identity": "sha256:2aebe2b12487974b35b0679679921dd674cbb2fbbc28c40e56c3d3eb2527bf18",
+        "receipt_identity": "9f5d27157472e5659adddba95a7a4bdf77e54df0c680a9830fbf978413881745",
+        "bundle_identity": "cbf974714d7b7b27575e656823b2b1757fa9f365a3820d73521f2d878de7525b",
+        "archive_identity": "sha256:94c1679e474c5f2ccfdde0c21151e3171334dec59ec4351e0314a076dd5688d1",
+        "archive_bytes": 23062,
+        "row_count": 209,
+        "partition_hash": "sha256:45a613700f4e95473208492e94df8575be177fde23d989f7fc200b2e7ecd651b",
+        "duration_ms": 64.022
+      },
+      {
+        "partition_id": "p0002",
+        "worker_id": "worker-03",
+        "disposition": "EXECUTED",
+        "record_identity": "sha256:59f407a75a3c302b5167ea20e70f597f9336e09160eaf74d3403f0e0079778d2",
+        "receipt_identity": "fa878f43c83a972552a1f86a4c325d17ccfc3d8a5106149d583e7c0d34d80abb",
+        "bundle_identity": "a800329ae0a2d99f111ed570e1a01126d00f9817dc1182813bf228f01cd31b9e",
+        "archive_identity": "sha256:f0f67aaf494c907b74854c668cfe84a1b041ec8bfddfd46940b22f5ad9cef3da",
+        "archive_bytes": 24741,
+        "row_count": 380,
+        "partition_hash": "sha256:531f49d4d47362477bf6a7c4d0b030f1b46e6022b913b99f2638a427436e2597",
+        "duration_ms": 62.005
+      },
+      {
+        "partition_id": "p0003",
+        "worker_id": "worker-03",
+        "disposition": "EXECUTED",
+        "record_identity": "sha256:b0e61d52feb2fced7ea349edd1a9f2597acd2a3d91be1f34f502dcf424c54977",
+        "receipt_identity": "af4726948e7c8d2e3bde498db65cc7a7a2b471d96e580ba2f2cb62b470d6245e",
+        "bundle_identity": "f09fea48b607f81fb9d490765c16e46c8cfaf6611dfc78beeca7a7fbcf500334",
+        "archive_identity": "sha256:ced8889e24ae068c0f39bbffb02edac981906acc3481800988aa1b86dba780bd",
+        "archive_bytes": 16247,
+        "row_count": 150,
+        "partition_hash": "sha256:c12030e153913f4cc7fbf3d105c288ab0b9ea504bb5f1fe43e997d0bb43c4f3f",
+        "duration_ms": 61.842
+      }
+    ]
+  },
+  "reopen_criteria_status": {
+    "PRESS-010_in_process_batch_api": "SATISFIED",
+    "fabric_work_unit_transport_with_capability_boundary": "SATISFIED",
+    "partial_partition_wire_format_and_deterministic_merge_equal_local_hash": "SATISFIED",
+    "adversarial_retry_duplicate_reorder_loss_worker_kill_harness": "SATISFIED"
+  },
   "docs_updated": [
-    "ROADMAP.md Phase 5 (blocked note)",
-    "pressure/registry.md PRESS-019"
+    "evidence/fabric-scale-gate.json",
+    "pressure/registry.md (PRESS-010, PRESS-019)"
   ]
 }

@@ -27,6 +27,8 @@ GRAPH_SRC = "graph.mncs"
 GRAPH_MOD = "mncs.index.graph.v1"
 STORE_FEED_SRC = "store_feed.mncs"
 STORE_FEED_MOD = "mncs.index.store_feed.v1"
+PARTITION_SRC = "partition.mncs"
+PARTITION_MOD = "mncs.index.partition.v1"
 
 MASK64 = (1 << 64) - 1
 FNV_BASIS = 14695981039346656037
@@ -66,10 +68,17 @@ class Kernels:
         self._link: dict[bytes, bool] = {}
         self._press: dict[bytes, bool] = {}
         self._rfc: dict[bytes, int] = {}
+        self._empty_digest: int | None = None
 
     # -- digest ---------------------------------------------------------
     def empty_digest(self) -> int:
-        return self.b.call_u64(DIGEST_SRC, DIGEST_MOD, "empty_digest", [])
+        with self._lock:
+            hit = self._empty_digest
+        if hit is None:
+            hit = self.b.call_u64(DIGEST_SRC, DIGEST_MOD, "empty_digest", [])
+            with self._lock:
+                self._empty_digest = hit
+        return hit
 
     def leaf_window(self, state: int, chunk: bytes, open_in: bool) -> dict:
         return self.b.call_record(
@@ -430,6 +439,54 @@ class Kernels:
     def depth_next(self, depth: int) -> int:
         return self.b.call_u64(
             GRAPH_SRC, GRAPH_MOD, "depth_next", [u64(depth)]
+        )
+
+    # -- partition.v1 -------------------------------------------------------
+    def partition_check_generation(
+        self, expected_generation: int, delivered_generation: int
+    ) -> int:
+        return self.b.call_u64(
+            PARTITION_SRC,
+            PARTITION_MOD,
+            "check_generation",
+            [u64(expected_generation), u64(delivered_generation)],
+        )
+
+    def partition_admit_delivery(
+        self,
+        expected_generation: int,
+        delivered_generation: int,
+        already_received: bool,
+        hash_matches: bool,
+        row_count: int,
+        max_rows: int,
+    ) -> int:
+        return self.b.call_u64(
+            PARTITION_SRC,
+            PARTITION_MOD,
+            "admit_delivery",
+            [
+                u64(expected_generation),
+                u64(delivered_generation),
+                boolean(already_received),
+                boolean(hash_matches),
+                u64(row_count),
+                u64(max_rows),
+            ],
+        )
+
+    def partition_merge_completeness(
+        self, expected_partitions: int, received_partitions: int, conflict_count: int
+    ) -> int:
+        return self.b.call_u64(
+            PARTITION_SRC,
+            PARTITION_MOD,
+            "merge_completeness",
+            [
+                u64(expected_partitions),
+                u64(received_partitions),
+                u64(conflict_count),
+            ],
         )
 
     def fold_bytes(self, data: bytes) -> int:

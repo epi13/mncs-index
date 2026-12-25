@@ -71,11 +71,13 @@ class _Graph:
 def build_graph(rels) -> _Graph:
     """Project edge rows onto sorted file<->symbol adjacency.
 
-    Accepts a Snapshot (reads `.rels`) or any iterable of rows with
-    `.src`/`.rel`/`.dst`. Only `depends-on` and `defines` rows shape
-    the walk; every other kind is ignored. Input order is irrelevant:
-    every neighbor list is deduplicated and sorted.
+    Accepts a pre-built `_Graph`, a Snapshot (reads `.rels`), or any
+    iterable of rows with `.src`/`.rel`/`.dst`. Only `depends-on` and
+    `defines` rows shape the walk; every other kind is ignored. Input
+    order is irrelevant: every neighbor list is deduplicated and sorted.
     """
+    if isinstance(rels, _Graph):
+        return rels
     rows = getattr(rels, "rels", rels)
     depends: dict[str, set] = {}
     defines: dict[str, set] = {}
@@ -257,7 +259,7 @@ def invalidation_set(
     list: changed paths are always present even when the wave
     truncates.
     """
-    g_rows = rels  # built per walk below; kept as rows for determinism
+    g_rows = build_graph(rels)  # built once per invalidation call; sorted deterministically
     changed_unique = sorted(set(changed))
     affected: set[str] = set(changed_unique)
     truncated = False

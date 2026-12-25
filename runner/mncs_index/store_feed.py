@@ -250,6 +250,9 @@ class DerivedStoreIndex:
     def __init__(self) -> None:
         self._projections: dict[bytes, StoreProjectionState] = {}
         self._relations: dict[tuple[bytes, bytes, bytes, int], StoreRelation] = {}
+        self._by_source: dict[bytes, set[tuple[bytes, bytes, bytes, int]]] = {}
+        self._by_target: dict[bytes, set[tuple[bytes, bytes, bytes, int]]] = {}
+        self._by_relation_type: dict[bytes, set[tuple[bytes, bytes, bytes, int]]] = {}
         self.store_generation = 0
         self.index_through_generation = 0
 
@@ -260,17 +263,31 @@ class DerivedStoreIndex:
             index._accept(commit, replace=position == 0)
         return index
 
+    def _index_relation(self, relation: StoreRelation) -> None:
+        ident = relation.identity
+        self._relations[ident] = relation
+        self._by_source.setdefault(relation.source, set()).add(ident)
+        self._by_target.setdefault(relation.target, set()).add(ident)
+        if relation.relation_type is not None:
+            self._by_relation_type.setdefault(relation.relation_type, set()).add(ident)
+
+    def _clear_indices(self) -> None:
+        self._relations.clear()
+        self._projections.clear()
+        self._by_source.clear()
+        self._by_target.clear()
+        self._by_relation_type.clear()
+
     def _accept(self, commit: StoreCommit, replace: bool) -> None:
         commit.validate()
         if not replace and commit.feed.generation <= self.index_through_generation:
             raise ValueError("Store commits must advance monotonically")
         if replace:
-            self._relations.clear()
-            self._projections.clear()
+            self._clear_indices()
         for row in commit.projections:
             self._projections[row.projection] = row
         for relation in commit.relations:
-            self._relations[relation.identity] = relation
+            self._index_relation(relation)
         self.index_through_generation = commit.feed.generation
         self.store_generation = max(self.store_generation, commit.feed.generation)
 
@@ -280,6 +297,47 @@ class DerivedStoreIndex:
             raise ValueError("Index cannot apply a non-advancing Store generation")
         self._accept(commit, replace=False)
 
+    def sync_from_embedded_store(
+        self,
+        embedded_store: object,
+        *,
+        max_generations: int = 256,
+    ) -> int:
+        """Incrementally pull new generations from an ``mncs_store.EmbeddedStore``.
+
+        Uses ``EmbeddedStore.commits_since(self.index_through_generation)`` so only
+        newly committed delta ``MR v2`` relations, ``MP v1`` provenance, and ``PJ v1``
+        projection states are decoded and applied. Returns the number of generations
+        applied.
+        """
+        commits_since = getattr(embedded_store, "commits_since", None)
+        if not callable(commits_since):
+            raise TypeError("embedded_store must provide commits_since(after_generation, ...)")
+        deltas = commits_since(self.index_through_generation, max_generations=max_generations)
+        applied = 0
+        for delta in deltas:
+            feed = StoreFeed.decode(delta["feed"])
+            relations = tuple(StoreRelation.decode(raw) for raw in delta.get("relations", ()))
+            provenance = tuple(StoreProvenance.decode(raw) for raw in delta.get("provenance", ()))
+            projections = tuple(StoreProjectionState.decode(raw) for raw in delta.get("projections", ()))
+            commit = StoreCommit(
+                feed=feed,
+                relations=relations,
+                provenance=provenance,
+                projections=projections,
+            )
+            self.apply(commit)
+            applied += 1
+        current_gen = getattr(embedded_store, "current_generation", None)
+        head_gen = (
+            current_gen()
+            if callable(current_gen)
+            else (current_gen if isinstance(current_gen, int) else getattr(embedded_store, "generation", self.store_generation))
+        )
+        if isinstance(head_gen, int) and head_gen > self.store_generation:
+            self.observe_store_generation(head_gen)
+        return applied
+
     def observe_store_generation(self, generation: int) -> None:
         """Record a newer Store head without pretending the index caught up."""
         if generation < self.store_generation:
@@ -288,8 +346,7 @@ class DerivedStoreIndex:
 
     def destroy(self) -> None:
         """Drop all derived state; canonical Store records are unaffected."""
-        self._relations.clear()
-        self._projections.clear()
+        self._clear_indices()
         self.index_through_generation = 0
         self.store_generation = 0
 
@@ -328,9 +385,24 @@ class DerivedStoreIndex:
             or len(relation_type) != 32 or not any(relation_type)
         ):
             raise ValueError("select a legacy kind or one nonzero relation type")
+        candidate_sets: list[set[tuple[bytes, bytes, bytes, int]]] = []
+        if source is not None:
+            candidate_sets.append(self._by_source.get(bytes(source), set()))
+        if target is not None:
+            candidate_sets.append(self._by_target.get(bytes(target), set()))
+        if relation_type is not None:
+            candidate_sets.append(self._by_relation_type.get(relation_type, set()))
+        if candidate_sets:
+            selected_ids = set.intersection(*candidate_sets)
+            candidates = sorted(
+                (self._relations[ident] for ident in selected_ids),
+                key=lambda r: r.identity,
+            )
+        else:
+            candidates = list(self.relations)
         hits = tuple(
             relation
-            for relation in self.relations
+            for relation in candidates
             if (target is None or relation.target == bytes(target))
             and (source is None or relation.source == bytes(source))
             and (kind is None or relation.kind == kind)
