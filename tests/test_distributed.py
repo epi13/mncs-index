@@ -343,3 +343,71 @@ def test_live_embedded_store_incremental_sync_mr_v2_and_pj_v1(tmp_path):
         assert idx.sync_from_embedded_store(store) == 0
     finally:
         store.close()
+
+
+def test_overlong_symbol_and_high_token_count_worker_parity(kernels, tmp_path):
+    """Phase V-0.3 regression: >32B dotted symbol segments and >256-token files match byte-for-byte."""
+    import base64
+    import json
+    import subprocess
+    from mncs_index.distributed import FABRIC_PARTITION_WORKER_SOURCE
+
+    corpus_dir = tmp_path / "corpus"
+    corpus_dir.mkdir()
+    # >32B symbol segment (39 bytes) + 320 unique tokens + numeric tokens
+    many_tokens = " ".join([f"00{i:03d}" for i in range(40)] + [f"tok_{i:03d}" for i in range(300)])
+    content = (
+        "module mncs.phase5.scale_parity_test\n"
+        "fn very_long_function_identifier_exceeding_32_bytes_limit() -> u64 {\n"
+        f"  // {many_tokens}\n"
+        "  return 1\n"
+        "}\n"
+    )
+    (corpus_dir / "large_tokens.mncs").write_text(content, encoding="utf-8")
+
+    local_snap, local_bytes, corpus, _ = build_snapshot_v2(
+        str(corpus_dir), 1, kernels, BuildConfig(workers=2, mncs_digest=True)
+    )
+    plan, by_id = plan_partitions(corpus, generation=1, partition_count=1)
+    spec = plan.partitions[0]
+
+    wdir = tmp_path / "worker"
+    wdir.mkdir()
+    (wdir / "partition_worker.py").write_text(FABRIC_PARTITION_WORKER_SOURCE, encoding="utf-8")
+    (wdir / "partition_input.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "mncs.partition.plan/1",
+                "snapshot_id": spec.snapshot_id,
+                "generation": spec.generation,
+                "partition_id": spec.partition_id,
+                "partition_index": spec.partition_index,
+                "dependency_digest": spec.dependency_digest,
+                "max_rows": spec.max_rows,
+                "worker_id": "parity-test",
+                "files": [
+                    {
+                        "path": it.path,
+                        "data_b64": base64.b64encode(it.data).decode("ascii"),
+                    }
+                    for it in sorted(by_id[spec.partition_id], key=lambda x: x.path)
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [sys.executable, "partition_worker.py"],
+        cwd=wdir,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    env = json.loads(proc.stdout)
+    merger = PartitionMerger(plan, kernels)
+    outcome, code = merger.deliver(env)
+    assert outcome == "admitted" and code == 0
+    dist_snap, dist_bytes = merger.finalize(with_mncs_digest=True, fp_workers=2)
+    assert dist_snap.index_hash == local_snap.index_hash
+    assert dist_snap.mncs_fingerprint == local_snap.mncs_fingerprint
+    assert dist_bytes == local_bytes

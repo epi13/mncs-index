@@ -870,7 +870,8 @@ def process_file(path: str, data: bytes) -> tuple[dict, list[dict], dict]:
             prev_open = op
         digest = tree_combine(states)
 
-    # Unique valid symbol tokens in byte-sorted order (matches Pipeline._split_tokens)
+    # Unique symbol tokens in byte-sorted order capped at TERMS_PER_FILE_CAP=256
+    # BEFORE is_symbol_token validation (matches Pipeline._split_tokens byte-for-byte).
     seen_toks: set[bytes] = set()
     cur = bytearray()
     overlong = False
@@ -884,18 +885,17 @@ def process_file(path: str, data: bytes) -> tuple[dict, list[dict], dict]:
                 overlong = True
         else:
             if cur:
-                tok = bytes(cur)
-                if is_symbol_token(tok):
-                    seen_toks.add(tok)
+                seen_toks.add(bytes(cur))
                 cur = bytearray()
             overlong = False
     if cur:
-        tok = bytes(cur)
-        if is_symbol_token(tok):
-            seen_toks.add(tok)
+        seen_toks.add(bytes(cur))
+
+    capped_toks = sorted(t for t in seen_toks if len(t) <= 32)[:256]
+    valid_toks = [tok for tok in capped_toks if is_symbol_token(tok)]
 
     terms_wire = []
-    for seq, tok in enumerate(sorted(seen_toks)):
+    for seq, tok in enumerate(valid_toks):
         terms_wire.append({
             "path": path,
             "token": tok.decode("ascii"),

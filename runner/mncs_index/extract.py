@@ -125,7 +125,7 @@ def take_dotted_name(rest: bytes, kernels) -> bytes | None:
     if len(rest) > len(name) and rest[len(name)] in _SYM_CONT:
         return None
     for segment in name.split(b"."):
-        if not kernels.is_symbol_token(segment):
+        if len(segment) > 32 or not kernels.is_symbol_token(segment):
             return None
     return name
 

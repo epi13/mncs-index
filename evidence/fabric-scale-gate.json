@@ -1,6 +1,6 @@
 {
   "gate": "slice-6 fabric/cross-machine distribution",
-  "verdict": "PASS — resolved in Rights & Provenance Phase IV-B / IV-D with retained libmncs_embed.so execution, native src/partition.mncs admission/merge, adversarial delivery harness, and live remote Fabric worker-03 execution",
+  "verdict": "PASS \u2014 resolved in Rights & Provenance Phase IV-B / IV-D with retained libmncs_embed.so execution, native src/partition.mncs admission/merge, adversarial delivery harness, and live remote Fabric worker-03 execution",
   "date": "2026-12-24",
   "historical_blocked_date": "2026-09-08",
   "branch": "campaign/phase4-retained-embed-and-distributed",
@@ -124,5 +124,80 @@
   "docs_updated": [
     "evidence/fabric-scale-gate.json",
     "pressure/registry.md (PRESS-010, PRESS-019)"
-  ]
+  ],
+  "phase5_extended_qualification": {
+    "date": "2026-12-24",
+    "branch": "campaign/phase5-v0-scale-qualification",
+    "corpus": {
+      "files": 64,
+      "bytes": 152284,
+      "repositories": [
+        "mncs-rights-provenance",
+        "mncs-index",
+        "mncs-doctor",
+        "mncs-vm",
+        "mncs-stdlib"
+      ],
+      "partition_count": 6
+    },
+    "defects_caught_and_resolved": [
+      "runner/mncs_index/extract.py::take_dotted_name now skips >32-byte identifier segments instead of raising ValueError in kernels.is_symbol_token",
+      "runner/mncs_index/distributed.py::FABRIC_PARTITION_WORKER_SOURCE now applies TERMS_PER_FILE_CAP=256 before is_symbol_token validation to match Pipeline._split_tokens byte-for-byte on >256-token real files"
+    ],
+    "local_retained_embed": {
+      "cold_ms": 5228.42,
+      "warm_p50_ms": 4411.9,
+      "warm_p95_ms": 4425.88,
+      "exec_subprocesses": 0,
+      "index_hash": "779ec9410b7487172816f7ad1f2e15ed0c8d8611c323ca7be320a1403ce08a66",
+      "mncs_fingerprint": "8dca5851eade866c",
+      "peak_rss_mb": 2723.02
+    },
+    "incremental_1file_edit": {
+      "partitions_reused": 5,
+      "partitions_recomputed": 1,
+      "reuse_ratio": 0.8333,
+      "elapsed_ms": 1927.24,
+      "matches_clean_recomputation": true
+    },
+    "live_fabric_remote": {
+      "available": true,
+      "workers_seen": [
+        "collamore02-windows",
+        "fabric-worker-01",
+        "worker-03"
+      ],
+      "worker_id": "worker-03",
+      "partition_count": 6,
+      "distributed_fabric_ms": 37927.15,
+      "index_hash": "779ec9410b7487172816f7ad1f2e15ed0c8d8611c323ca7be320a1403ce08a66",
+      "mncs_fingerprint": "8dca5851eade866c",
+      "local_hash_match": true,
+      "local_fp_match": true,
+      "max_archive_bytes": 62441,
+      "total_rows": 5774,
+      "max_partition_rows": 1235
+    },
+    "live_fabric_receipt_count": 6,
+    "portable_worker_authority_audit": {
+      "worker_authority": "none \u2014 untrusted EA-NEXT-002 @python DECLARED_OFFLINE bubblewrap execution only",
+      "coordinator_verification_gates": [
+        "stdout SHA-256 cross-checked against Fabric partition-output.json receipt",
+        "schema_version, snapshot_id, partition_id, partition_hash, and exact row_count validation",
+        "native MNCS src/partition.mncs::admit_delivery via retained libmncs_embed.so",
+        "strict dependency_digest equality against coordinator plan",
+        "native MNCS src/partition.mncs::merge_completeness and canonical finalize_v2 with mncs_fingerprint"
+      ]
+    },
+    "native_remote_artifact_distribution_assessment": {
+      "existing_mechanism": "mncs-fabric/src/mncs_fabric/package_artifact.py::transfer_package_artifact (content-addressed chunked transfer, MAX_ARTIFACT_BYTES=32 MiB, MAX_CHUNK_BYTES=64 KiB, MAX_CHUNKS=512)",
+      "current_runtime_sizes_mib": {
+        "libmncs_embed.so": 18,
+        "mncs-vm": 27,
+        "mncs": 31
+      },
+      "current_restriction": "ALLOWED_PACKAGES is currently restricted to {'mncs-fabric'} while per-job EA-NEXT-002 bundles stay <= 2 MiB",
+      "gen9_path": "Admit digest-pinned compact MNCS runtime packages (or mncs-portable-wasm-mvp / mncs-research-bytecode) via package_artifact.py without weakening EA-NEXT-002 per-job bundle limits"
+    }
+  }
 }
