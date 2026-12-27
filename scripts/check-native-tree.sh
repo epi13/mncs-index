@@ -56,7 +56,10 @@ publish build-inc tree 0 | tee "$t/inc" | jq -e '.generation==1 and .added==1 an
 cp "$view/.idx-head.dat" "$t/head"
 if publish build-inc tree 0; then exit 1; else test "$?" = 3; fi
 cmp "$t/head" "$view/.idx-head.dat"
-publish watch-step tree 1 | jq -e '.changed==false and .generation==1'
+publish watch-step tree 1 | tee "$t/watch" | jq -e '.changed==false and .generation==1'
+jq -es '.[0].index_hash==.[1].index_hash' "$t/inc" "$t/watch"
+if write_view build; then exit 1; fi
+cmp "$t/head" "$view/.idx-head.dat"
 write_view reclaim | jq -e '.preserved_pinned==1'
 read_view check | jq -e .ok
 write_view unpin 0 | jq -e .ok
@@ -68,3 +71,9 @@ publish build tree 0 | tee "$t/clean" | jq -e '.files==3'
 cat "$t/inc" "$t/clean"
 cmp "$t/one/.idx-gen-0001.dat" "$t/many/.idx-gen-0001.dat"
 jq -es '.[0].fingerprint==.[1].fingerprint and .[0].index_hash==.[1].index_hash' "$t/inc" "$t/clean"
+printf 'BAD!' | dd of="$view/.idx-gen-0001.dat" bs=1 seek=$(($(stat -c%s "$view/.idx-gen-0001.dat")-44)) conv=notrunc 2>/dev/null
+if read_view check >"$t/bad"; then exit 1; fi
+jq -e '.error_code==5' "$t/bad"
+cp "$view/.idx-head.dat" "$t/corrupt-head"
+if publish build-inc tree 1; then exit 1; fi
+cmp "$t/corrupt-head" "$view/.idx-head.dat"

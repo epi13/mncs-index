@@ -553,6 +553,19 @@ fn compute_fingerprint(docs: DocTable) -> (result: u64) {
     return fp;
 }
 
+// Refuse a flat writer on a tree view and vice versa. A corrupt HEAD
+// cannot be interpreted as permission to restart from generation zero.
+fn admit_view(tree: bool, before: HeadInfo) -> (result: bool)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+{
+    let marker: u64 = fsd.fs_find_entry([46,116,114,101,101,45,118,105,101,119]);
+    if tree != (marker < 1024) { return false; }
+    if tree && fs_list_count() > 64 { return false; }
+    if !before.valid && fsd.fs_find_entry(enc.head_filename()) < 1024 { return false; }
+    return !before.valid || before.gen < 9999;
+}
+
 fn build_or_update(incremental: bool, watch_only_if_changed: bool) -> (result: BuildReceipt)
     capability fs_root
     effect fs_list authorized_by fs_root
@@ -650,11 +663,14 @@ fn build_view(incremental: bool, watch_only_if_changed: bool, tree: bool) -> (re
     let any_change: bool = !use_prev || acc.added > 0 || acc.modified > 0 || removed_cnt > 0;
 
     if watch_only_if_changed && !any_change {
-        let z0: [byte; 64] = [0; 64];
-        let seed_hdr: [byte; 64] = enc.put_u64_be(enc.put_u64_be(z0, 0, fp), 8, acc.docs.count);
-        let hash32: [byte; 32] = sha256.digest_standard(enc.fixed64_to_view(seed_hdr));
+        let checked: CheckReport = check_store();
+        let saved: u64 = fsd.fs_find_entry(enc.make_gen_filename(head.gen));
+        let footer: [byte; up_to 64] = safe_read_bytes(checked.ok, saved,
+            (1 +% checked.doc_count +% checked.sym_count) *% 64, 64);
+        let blank: [byte;32] = [0;32];
+        let hash32: [byte;32] = copy_span(blank,0,footer,select(footer.len == 64,20,0),select(footer.len == 64,32,0));
         return BuildReceipt {
-            ok: true,
+            ok: checked.ok && footer.len == 64 && head.fingerprint == fp,
             generation: head.gen,
             doc_count: acc.docs.count,
             sym_count: acc.syms.count,
@@ -886,7 +902,8 @@ fn check_store() -> (result: CheckReport)
     let doc_cnt: u64 = enc.get_u64_be(hdr, 12);
     let sym_cnt: u64 = enc.get_u64_be(hdr, 20);
     let expected_sz: u64 = (2 +% doc_cnt +% sym_cnt) *% 64;
-    if !hdr_magic || sz != expected_sz || doc_cnt != head.doc_count {
+    if !hdr_magic || sz != expected_sz || doc_cnt != head.doc_count || doc_cnt > 64 || sym_cnt > 64
+        || enc.get_u64_be(hdr,4) != head.gen || enc.get_u64_be(hdr,28) != head.fingerprint {
         return CheckReport {
             ok: false, head_valid: true, gen_valid: false, checksum_valid: false,
             generation: head.gen, doc_count: doc_cnt, sym_count: sym_cnt, orphan_tmps: tmps, error_code: 4
@@ -909,7 +926,13 @@ fn check_store() -> (result: CheckReport)
     }
     let ftr_magic: bool = ftr[0] == 77 && ftr[1] == 73 && ftr[2] == 70 && ftr[3] == 49;
     let stored_chk: u64 = enc.get_u64_be(ftr, 12);
-    let chk_ok: bool = ftr_magic && stored_chk == chk;
+    let h0: [byte;64] = enc.put_u64_be([0;64],0,head.fingerprint);
+    let h1: [byte;64] = enc.put_u64_be(h0,8,doc_cnt);
+    let h2: [byte;64] = enc.put_u64_be(h1,16,sym_cnt);
+    let h3: [byte;64] = enc.put_u64_be(h2,24,chk);
+    let digest: [byte;32] = sha256.digest_standard(enc.fixed64_to_view(h3));
+    let chk_ok: bool = ftr_magic && stored_chk == chk && enc.get_u64_be(ftr,4) == doc_cnt +% sym_cnt
+        && ftr[20..52] == digest;
 
     return CheckReport {
         ok: chk_ok,

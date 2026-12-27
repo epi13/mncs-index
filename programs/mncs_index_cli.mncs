@@ -109,8 +109,14 @@ fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
             return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 2 };
         }
         let before: eng.HeadInfo = eng.read_head();
-        if before.valid && before.gen >= 9999 {
+        if !eng.admit_view(tree,before) {
             return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 1 };
+        }
+        if tree && before.valid {
+            let integrity: eng.CheckReport = eng.check_store();
+            if !integrity.ok {
+                return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 1 };
+            }
         }
         if ctx.argv_count == 3 {
             let expected: u64 = enc.parse_u64_arg(ctx.argv[2]);
