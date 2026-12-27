@@ -125,3 +125,75 @@ jobs:
           set -euo pipefail
           export MNCS_BIN="$PWD/mncs-language/target/debug/mncs"
           python3 -m pytest tests/ -q
+
+  native-gen10:
+    name: Gen-10 Native MNCS Index Engine & Anti-Stub Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: epi13/mncs-language
+          ref: f06513c35583ab74258b360ca4a903d9b487f14f
+          path: deps/language
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: epi13/mncs-stdlib
+          ref: 90eaa0c5a94355ab7f3ecaf46c0f93c79d62e4b0
+          path: deps/stdlib
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: epi13/mncs-platform
+          ref: 88eb5e0a4eff993bc3155d1f0c5c8b3521c85a91
+          path: deps/platform
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: epi13/mncs-test
+          ref: 312bb983067d60b160424fe5397e9a53b917dad5
+          path: deps/test
+          persist-credentials: false
+      - run: cargo build --locked --manifest-path deps/language/Cargo.toml -p mncs-cli
+      - name: Run native MNCS tests and live disk-backed anti-stub checks
+        run: |
+          set -euo pipefail
+          cli="$PWD/deps/language/target/debug/mncs"
+          root=$(mktemp -d)
+          mkdir -p "$root/lib/mncs/index/native" "$root/lib/mncs/platform" "$root/corpusA" "$root/corpusB"
+          cp src/*.mncs "$root/lib/mncs/index/"
+          cp src/native/*.mncs "$root/lib/mncs/index/native/"
+          cp deps/platform/src/platform/*.mncs "$root/lib/mncs/platform/"
+          "$cli" test tests/native/index_engine_tests.mncs \
+            --library "$root/lib" \
+            --library deps/stdlib/library \
+            --library deps/test/native \
+            --step-budget 20000000 --format json > "$root/test.json"
+          jq -e '.verdict=="PASS" and .summary.passed==2 and .summary.passed==.selection.available_test_count' "$root/test.json"
+
+          run_idx() {
+            local dir="$1"; shift
+            "$cli" run-app apps/mncs-index-native.json \
+              --library "$root/lib" \
+              --library deps/stdlib/library \
+              --step-budget 40000000 \
+              --grant-fs "fs_root=$dir" \
+              -- "$@"
+          }
+          printf 'module mncs.alpha;\nfn alpha_one() -> (r: u64) { return 1; }\n' > "$root/corpusA/alpha.mncs"
+          printf '# Readme A\nhello\n' > "$root/corpusA/readme.md"
+          printf 'module mncs.beta;\nfn beta_two() -> (r: u64) { return 2; }\n' > "$root/corpusB/beta.mncs"
+          outA=$(run_idx "$root/corpusA" build)
+          outB=$(run_idx "$root/corpusB" build)
+          test "$(echo "$outA" | jq -r '.index_hash')" != "$(echo "$outB" | jq -r '.index_hash')"
+          run_idx "$root/corpusA" query-symbol alpha_one | jq -e '.total==1 and .records[0]=="alpha_one"'
+          printf 'fn anti_stub_unique_symbol_beyond_thirty_two_bytes() {}\n' > "$root/corpusA/zebra.mncs"
+          run_idx "$root/corpusA" build-inc | jq -e '.generation==1 and .reused==2 and .added==1'
+          run_idx "$root/corpusA" query-symbol anti_stub_unique_symbol_beyond_thirty_two_bytes | jq -e '.total==1'
+          run_idx "$root/corpusA" check | jq -e '.ok==true'
+          printf 'CORRUPT' | dd of="$root/corpusA/.idx-gen-0001.dat" bs=1 seek=70 conv=notrunc 2>/dev/null
+          if run_idx "$root/corpusA" check; then exit 1; else test "$?" = 1; fi

@@ -1,0 +1,186 @@
+mncs 0.19;
+
+// mncs.index.native.encoding.v1 — binary framing, decimal/hex formatting,
+// byte matching, and ByteWriter helpers for the native MNCS index engine.
+module mncs.index.native.encoding.v1;
+
+use mncs.std.hex.v1 as hex;
+use mncs.std.byte_writer.v1 as bw;
+
+fn put_u64_be(buf: [byte; 64], off: u64, val: u64) -> (result: [byte; 64]) {
+    let b0: [byte; 64] = replace(buf, off, ((val >> 56) & 255) as byte);
+    let b1: [byte; 64] = replace(b0, off +% 1, ((val >> 48) & 255) as byte);
+    let b2: [byte; 64] = replace(b1, off +% 2, ((val >> 40) & 255) as byte);
+    let b3: [byte; 64] = replace(b2, off +% 3, ((val >> 32) & 255) as byte);
+    let b4: [byte; 64] = replace(b3, off +% 4, ((val >> 24) & 255) as byte);
+    let b5: [byte; 64] = replace(b4, off +% 5, ((val >> 16) & 255) as byte);
+    let b6: [byte; 64] = replace(b5, off +% 6, ((val >> 8) & 255) as byte);
+    return replace(b6, off +% 7, (val & 255) as byte);
+}
+
+fn get_u64_be(buf: [byte; up_to 64], off: u64) -> (result: u64) {
+    if off +% 8 > buf.len {
+        return 0;
+    }
+    let v0: u64 = (buf[off] as u64) << 56;
+    let v1: u64 = (buf[off +% 1] as u64) << 48;
+    let v2: u64 = (buf[off +% 2] as u64) << 40;
+    let v3: u64 = (buf[off +% 3] as u64) << 32;
+    let v4: u64 = (buf[off +% 4] as u64) << 24;
+    let v5: u64 = (buf[off +% 5] as u64) << 16;
+    let v6: u64 = (buf[off +% 6] as u64) << 8;
+    let v7: u64 = buf[off +% 7] as u64;
+    return v0 | v1 | v2 | v3 | v4 | v5 | v6 | v7;
+}
+
+fn put_u40_be(buf: [byte; 64], off: u64, val: u64) -> (result: [byte; 64]) {
+    let b0: [byte; 64] = replace(buf, off, ((val >> 32) & 255) as byte);
+    let b1: [byte; 64] = replace(b0, off +% 1, ((val >> 24) & 255) as byte);
+    let b2: [byte; 64] = replace(b1, off +% 2, ((val >> 16) & 255) as byte);
+    let b3: [byte; 64] = replace(b2, off +% 3, ((val >> 8) & 255) as byte);
+    return replace(b3, off +% 4, (val & 255) as byte);
+}
+
+fn get_u40_be(buf: [byte; up_to 64], off: u64) -> (result: u64) {
+    if off +% 5 > buf.len {
+        return 0;
+    }
+    let v0: u64 = (buf[off] as u64) << 32;
+    let v1: u64 = (buf[off +% 1] as u64) << 24;
+    let v2: u64 = (buf[off +% 2] as u64) << 16;
+    let v3: u64 = (buf[off +% 3] as u64) << 8;
+    let v4: u64 = buf[off +% 4] as u64;
+    return v0 | v1 | v2 | v3 | v4;
+}
+
+fn fixed64_to_view(src: [byte; 64]) -> (result: [byte; up_to 64]) {
+    return src[0..64];
+}
+
+fn starts_with_idx_prefix(name: [byte; up_to 64]) -> (result: bool) {
+    // ".idx-" = [46, 105, 100, 120, 45]
+    if name.len < 5 {
+        return false;
+    }
+    return name[0] == 46 && name[1] == 105 && name[2] == 100 && name[3] == 120 && name[4] == 45;
+}
+
+fn is_idx_gen_file(name: [byte; up_to 64]) -> (result: bool) {
+    // ".idx-gen-NNNN.dat" (17 bytes)
+    if name.len != 17 {
+        return false;
+    }
+    return starts_with_idx_prefix(name)
+        && name[5] == 103 && name[6] == 101 && name[7] == 110 && name[8] == 45
+        && name[13] == 46 && name[14] == 100 && name[15] == 97 && name[16] == 116;
+}
+
+fn is_idx_tmp_file(name: [byte; up_to 64]) -> (result: bool) {
+    // ".idx-*.tmp"
+    if !starts_with_idx_prefix(name) || name.len < 9 {
+        return false;
+    }
+    let n: u64 = name.len;
+    return name[n -% 4] == 46 && name[n -% 3] == 116 && name[n -% 2] == 109 && name[n -% 1] == 112;
+}
+
+fn parse_4digit_at(name: [byte; up_to 64], off: u64) -> (result: u64) {
+    if off +% 4 > name.len {
+        return 999999;
+    }
+    let d0: u64 = (name[off] as u64) -% 48;
+    let d1: u64 = (name[off +% 1] as u64) -% 48;
+    let d2: u64 = (name[off +% 2] as u64) -% 48;
+    let d3: u64 = (name[off +% 3] as u64) -% 48;
+    if d0 > 9 || d1 > 9 || d2 > 9 || d3 > 9 {
+        return 999999;
+    }
+    return (d0 *% 1000) +% (d1 *% 100) +% (d2 *% 10) +% d3;
+}
+
+fn make_gen_filename(gen: u64) -> (result: [byte; up_to 64]) {
+    let d0: byte = (48 +% ((gen / 1000) % 10)) as byte;
+    let d1: byte = (48 +% ((gen / 100) % 10)) as byte;
+    let d2: byte = (48 +% ((gen / 10) % 10)) as byte;
+    let d3: byte = (48 +% (gen % 10)) as byte;
+    return [46, 105, 100, 120, 45, 103, 101, 110, 45, d0, d1, d2, d3, 46, 100, 97, 116];
+}
+
+fn make_pin_filename(gen: u64) -> (result: [byte; up_to 64]) {
+    let d0: byte = (48 +% ((gen / 1000) % 10)) as byte;
+    let d1: byte = (48 +% ((gen / 100) % 10)) as byte;
+    let d2: byte = (48 +% ((gen / 10) % 10)) as byte;
+    let d3: byte = (48 +% (gen % 10)) as byte;
+    return [46, 105, 100, 120, 45, 112, 105, 110, 45, d0, d1, d2, d3];
+}
+
+fn head_filename() -> (result: [byte; up_to 64]) {
+    return [46, 105, 100, 120, 45, 104, 101, 97, 100, 46, 100, 97, 116];
+}
+
+fn head_tmp_filename() -> (result: [byte; up_to 64]) {
+    return [46, 105, 100, 120, 45, 104, 101, 97, 100, 46, 116, 109, 112];
+}
+
+fn gen_tmp_filename() -> (result: [byte; up_to 64]) {
+    return [46, 105, 100, 120, 45, 103, 101, 110, 46, 116, 109, 112];
+}
+
+fn parse_u64_arg(arg: [byte; up_to 1024]) -> (result: u64) {
+    if arg.len == 0 || arg.len > 10 {
+        return 999999;
+    }
+    iterate i over arg carrying acc: u64 = 0 {
+        let ch: u64 = arg[i] as u64;
+        let valid: bool = ch >= 48 && ch <= 57 && acc < 999999;
+        next acc = select(valid, (acc *% 10) +% (ch -% 48), 999999);
+    }
+    return acc;
+}
+
+fn extract_extension(name: [byte; up_to 64]) -> (result: [byte; up_to 8]) {
+    iterate i over name carrying dot: u64 = 1024 {
+        next dot = select(name[i] == 46, i, dot);
+    }
+    if dot >= name.len || dot == 0 || dot +% 1 >= name.len {
+        return [];
+    }
+    let ext_len: u64 = name.len -% (dot +% 1);
+    if ext_len > 8 {
+        return [];
+    }
+    iterate j up_to 8 carrying buf: [byte; 8] = [0; 8] {
+        let live: bool = j < ext_len;
+        let idx: u64 = select(live, dot +% 1 +% j, 0);
+        let raw: byte = select(live, name[idx], 0);
+        let lower: byte = select(raw >= 65 && raw <= 90, ((raw as u64) +% 32) as byte, raw);
+        next buf = select(live, replace(buf, j, lower), buf);
+    }
+    return buf[0..ext_len];
+}
+
+fn put_hex16(w: bw.ByteWriter, val: u64) -> (result: bw.ByteWriter) {
+    iterate i up_to 16 carrying out: bw.ByteWriter = w {
+        let shift: u64 = (15 -% i) *% 4;
+        let nib: byte = hex.encode_nibble((val >> shift) & 15);
+        next out = bw.put(out, nib);
+    }
+    return out;
+}
+
+fn put_view64(w: bw.ByteWriter, src: [byte; up_to 64]) -> (result: bw.ByteWriter) {
+    iterate i over src carrying out: bw.ByteWriter = w {
+        next out = bw.put(out, src[i]);
+    }
+    return out;
+}
+
+fn view_eq_arg(view: [byte; up_to 64], arg: [byte; up_to 1024]) -> (result: bool) {
+    if view.len != arg.len {
+        return false;
+    }
+    iterate i over view carrying same: bool = true {
+        next same = same && (view[i] == arg[i]);
+    }
+    return same;
+}

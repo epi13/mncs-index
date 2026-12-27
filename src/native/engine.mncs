@@ -1,0 +1,995 @@
+mncs 0.19;
+
+// mncs.index.native.engine.v1 — real, disk-backed Gen-10 native MNCS indexing
+// engine operating over `--grant-fs fs_root=<dir>` with zero Python or shell.
+module mncs.index.native.engine.v1;
+
+use mncs.std.sha256.v1 as sha256;
+use mncs.std.byte_writer.v1 as bw;
+use mncs.platform.fs_durable.v1 as fsd;
+use mncs.index.digest as idigest;
+use mncs.index.kind.v1 as ikind;
+use mncs.index.extract.v1 as iextract;
+use mncs.index.order.v1 as iorder;
+use mncs.index.native.encoding.v1 as enc;
+
+record DocEntry {
+    kind: u64,
+    name_len: u64,
+    name: [byte; 32],
+    digest: u64,
+    size: u64,
+    words: u64,
+    lines: u64
+}
+
+record SymEntry {
+    decl_kind: u64,
+    sym_len: u64,
+    sym: [byte; 48],
+    owner_digest: u64,
+    seq: u64
+}
+
+record DocTable {
+    items: [DocEntry; 64],
+    count: u64
+}
+
+record SymTable {
+    items: [SymEntry; 64],
+    count: u64
+}
+
+record HeadInfo {
+    valid: bool,
+    gen: u64,
+    doc_count: u64,
+    fingerprint: u64
+}
+
+record BuildReceipt {
+    ok: bool,
+    generation: u64,
+    doc_count: u64,
+    sym_count: u64,
+    reused_count: u64,
+    added_count: u64,
+    modified_count: u64,
+    removed_count: u64,
+    fingerprint: u64,
+    index_hash: [byte; 32],
+    sync_barriers: u64,
+    changed: bool
+}
+
+record CheckReport {
+    ok: bool,
+    head_valid: bool,
+    gen_valid: bool,
+    checksum_valid: bool,
+    generation: u64,
+    doc_count: u64,
+    sym_count: u64,
+    orphan_tmps: u64,
+    error_code: u64
+}
+
+record ReclaimReport {
+    ok: bool,
+    head_gen: u64,
+    deleted_gens: u64,
+    preserved_pinned: u64,
+    deleted_tmps: u64
+}
+
+record QueryMatchSet {
+    ok: bool,
+    generation: u64,
+    fingerprint: u64,
+    match_count: u64,
+    json_payload: [byte; up_to 1024]
+}
+
+fn empty_doc() -> (result: DocEntry) {
+    return DocEntry {
+        kind: 0, name_len: 0, name: [0; 32],
+        digest: 0, size: 0, words: 0, lines: 0
+    };
+}
+
+fn empty_sym() -> (result: SymEntry) {
+    return SymEntry {
+        decl_kind: 0, sym_len: 0, sym: [0; 48],
+        owner_digest: 0, seq: 0
+    };
+}
+
+fn empty_doc_table() -> (result: DocTable) {
+    return DocTable { items: [empty_doc(); 64], count: 0 };
+}
+
+fn empty_sym_table() -> (result: SymTable) {
+    return SymTable { items: [empty_sym(); 64], count: 0 };
+}
+
+fn copy_name_to_32(src: [byte; up_to 64]) -> (result: [byte; 32]) {
+    if src.len == 0 {
+        return [0; 32];
+    }
+    let lim: u64 = select(src.len <= 32, src.len, 32);
+    iterate i up_to 32 carrying out: [byte; 32] = [0; 32] {
+        let live: bool = i < lim;
+        let idx: u64 = select(live, i, 0);
+        let b: byte = select(live, src[idx], 0);
+        next out = select(live, replace(out, i, b), out);
+    }
+    return out;
+}
+
+fn name32_to_view(name: [byte; 32], nlen: u64) -> (result: [byte; up_to 64]) {
+    let lim: u64 = select(nlen <= 32, nlen, 32);
+    return name[0..lim];
+}
+
+fn sym48_to_view(sym: [byte; 48], slen: u64) -> (result: [byte; up_to 64]) {
+    let lim: u64 = select(slen <= 48, slen, 48);
+    return sym[0..lim];
+}
+
+fn encode_doc_record(d: DocEntry) -> (result: [byte; 64]) {
+    let z: [byte; 64] = [0; 64];
+    let b0: [byte; 64] = replace(z, 0, 1);
+    let b1: [byte; 64] = replace(b0, 1, (d.kind & 255) as byte);
+    let b2: [byte; 64] = replace(b1, 2, (d.name_len & 255) as byte);
+    iterate i up_to 32 carrying buf: [byte; 64] = b2 {
+        next buf = replace(buf, 3 +% i, d.name[i]);
+    }
+    let b3: [byte; 64] = enc.put_u64_be(buf, 35, d.digest);
+    let b4: [byte; 64] = enc.put_u64_be(b3, 43, d.size);
+    let b5: [byte; 64] = enc.put_u64_be(b4, 51, d.words);
+    return enc.put_u40_be(b5, 59, d.lines);
+}
+
+fn decode_doc_record(raw: [byte; up_to 64]) -> (result: DocEntry) {
+    if raw.len != 64 {
+        return empty_doc();
+    }
+    if raw[0] != 1 {
+        return empty_doc();
+    }
+    let kind: u64 = raw[1] as u64;
+    let nlen: u64 = raw[2] as u64;
+    iterate i up_to 32 carrying nm: [byte; 32] = [0; 32] {
+        next nm = replace(nm, i, raw[3 +% i]);
+    }
+    return DocEntry {
+        kind: kind,
+        name_len: select(nlen <= 32, nlen, 32),
+        name: nm,
+        digest: enc.get_u64_be(raw, 35),
+        size: enc.get_u64_be(raw, 43),
+        words: enc.get_u64_be(raw, 51),
+        lines: enc.get_u40_be(raw, 59)
+    };
+}
+
+fn encode_sym_record(s: SymEntry) -> (result: [byte; 64]) {
+    let z: [byte; 64] = [0; 64];
+    let b0: [byte; 64] = replace(z, 0, 2);
+    let b1: [byte; 64] = replace(b0, 1, (s.decl_kind & 255) as byte);
+    let b2: [byte; 64] = replace(b1, 2, (s.sym_len & 255) as byte);
+    iterate i up_to 48 carrying buf: [byte; 64] = b2 {
+        next buf = replace(buf, 3 +% i, s.sym[i]);
+    }
+    let b3: [byte; 64] = enc.put_u64_be(buf, 51, s.owner_digest);
+    return enc.put_u40_be(b3, 59, s.seq);
+}
+
+fn decode_sym_record(raw: [byte; up_to 64]) -> (result: SymEntry) {
+    if raw.len != 64 {
+        return empty_sym();
+    }
+    if raw[0] != 2 {
+        return empty_sym();
+    }
+    let dk: u64 = raw[1] as u64;
+    let slen: u64 = raw[2] as u64;
+    iterate i up_to 48 carrying sm: [byte; 48] = [0; 48] {
+        next sm = replace(sm, i, raw[3 +% i]);
+    }
+    return SymEntry {
+        decl_kind: dk,
+        sym_len: select(slen <= 48, slen, 48),
+        sym: sm,
+        owner_digest: enc.get_u64_be(raw, 51),
+        seq: enc.get_u40_be(raw, 59)
+    };
+}
+
+fn encode_head_record(gen: u64, doc_count: u64, fingerprint: u64) -> (result: [byte; up_to 64]) {
+    let z: [byte; 64] = [0; 64];
+    let b0: [byte; 64] = replace(z, 0, 77);
+    let b1: [byte; 64] = replace(b0, 1, 73);
+    let b2: [byte; 64] = replace(b1, 2, 72);
+    let b3: [byte; 64] = replace(b2, 3, 68);
+    let b4: [byte; 64] = replace(b3, 7, 1);
+    let b5: [byte; 64] = enc.put_u64_be(b4, 8, gen);
+    let b6: [byte; 64] = enc.put_u64_be(b5, 16, doc_count);
+    let b7: [byte; 64] = enc.put_u64_be(b6, 24, fingerprint);
+    return b7[0..32];
+}
+
+fn read_head() -> (result: HeadInfo)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+{
+    let idx: u64 = fsd.fs_find_entry(enc.head_filename());
+    if idx >= 1024 {
+        return HeadInfo { valid: false, gen: 0, doc_count: 0, fingerprint: 0 };
+    }
+    if fs_entry_kind_at(idx) != 0 {
+        return HeadInfo { valid: false, gen: 0, doc_count: 0, fingerprint: 0 };
+    }
+    let sz: u64 = fs_entry_size_at(idx);
+    if sz != 32 {
+        return HeadInfo { valid: false, gen: 0, doc_count: 0, fingerprint: 0 };
+    }
+    let raw: [byte; up_to 64] = fs_read_bytes_at(idx, 0, 32);
+    if raw.len != 32 {
+        return HeadInfo { valid: false, gen: 0, doc_count: 0, fingerprint: 0 };
+    }
+    let magic_ok: bool = raw[0] == 77 && raw[1] == 73 && raw[2] == 72 && raw[3] == 68 && raw[7] == 1;
+    if !magic_ok {
+        return HeadInfo { valid: false, gen: 0, doc_count: 0, fingerprint: 0 };
+    }
+    return HeadInfo {
+        valid: true,
+        gen: enc.get_u64_be(raw, 8),
+        doc_count: enc.get_u64_be(raw, 16),
+        fingerprint: enc.get_u64_be(raw, 24)
+    };
+}
+
+fn safe_entry_kind(live: bool, idx: u64) -> (result: u64)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+{
+    if !live { return 99; }
+    return fs_entry_kind_at(idx);
+}
+
+fn safe_entry_name(live: bool, idx: u64) -> (result: [byte; up_to 64])
+    capability fs_root
+    effect fs_list authorized_by fs_root
+{
+    if !live { return []; }
+    return fs_entry_name_at(idx);
+}
+
+fn safe_entry_size(live: bool, idx: u64) -> (result: u64)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+{
+    if !live { return 0; }
+    return fs_entry_size_at(idx);
+}
+
+fn safe_read_bytes(live: bool, idx: u64, off: u64, len: u64) -> (result: [byte; up_to 64])
+    capability fs_root
+    effect fs_read authorized_by fs_root
+{
+    if !live || len == 0 { return []; }
+    return fs_read_bytes_at(idx, off, len);
+}
+
+fn safe_append_bytes(live: bool, idx: u64, data: [byte; up_to 64]) -> (result: u64)
+    capability fs_root
+    effect fs_write authorized_by fs_root
+{
+    if !live || data.len == 0 { return 0; }
+    return fs_append_bytes_at(idx, data);
+}
+
+fn safe_delete_entry(live: bool, idx: u64) -> (result: u64)
+    capability fs_root
+    effect fs_write authorized_by fs_root
+{
+    if !live { return 0; }
+    return fs_delete_at(idx);
+}
+
+fn safe_fold_file(live: bool, idx: u64, file_size: u64) -> (result: idigest.WinDigest)
+    capability fs_root
+    effect fs_read authorized_by fs_root
+{
+    if !live {
+        return idigest.WinDigest { state: 0, words: 0, lines: 0, open: false };
+    }
+    return fold_file_bytes(idx, file_size);
+}
+
+fn safe_scan_mncs_symbols(
+    live: bool,
+    idx: u64,
+    file_size: u64,
+    owner_digest: u64,
+    existing_syms: SymTable
+) -> (result: SymTable)
+    capability fs_root
+    effect fs_read authorized_by fs_root
+{
+    if !live { return existing_syms; }
+    return scan_mncs_symbols(idx, file_size, owner_digest, existing_syms);
+}
+
+fn safe_find_pin(live: bool, gen: u64) -> (result: bool)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+{
+    if !live { return false; }
+    return fsd.fs_find_entry(enc.make_pin_filename(gen)) < 1024;
+}
+
+fn fold_file_bytes(idx: u64, file_size: u64) -> (result: idigest.WinDigest)
+    capability fs_root
+    effect fs_read authorized_by fs_root
+{
+    let init: idigest.WinDigest = idigest.WinDigest {
+        state: idigest.empty_digest(), words: 0, lines: 0, open: false
+    };
+    iterate c up_to 64 carrying st: idigest.WinDigest = init {
+        let off: u64 = c *% 64;
+        let has_more: bool = off < file_size;
+        let rem: u64 = select(has_more, file_size -% off, 0);
+        let clen: u64 = select(rem > 64, 64, rem);
+        let chunk: [byte; up_to 64] = safe_read_bytes(has_more, idx, off, clen);
+        let w: idigest.WinDigest = select(
+            has_more,
+            idigest.leaf_window(st.state, chunk, chunk.len, st.open),
+            st
+        );
+        next st = select(
+            has_more,
+            idigest.WinDigest {
+                state: w.state,
+                words: st.words +% w.words,
+                lines: st.lines +% w.lines,
+                open: w.open
+            },
+            st
+        );
+    }
+    return st;
+}
+
+fn is_sym_char(b: byte) -> (result: bool) {
+    let v: u64 = b as u64;
+    let lo: bool = v >= 97 && v <= 122;
+    let up: bool = v >= 65 && v <= 90;
+    let dg: bool = v >= 48 && v <= 57;
+    return lo || up || dg || v == 95 || v == 46;
+}
+
+fn extract_sym_from_line(line: [byte; up_to 64], owner_digest: u64, seq: u64) -> (result: SymEntry) {
+    let dk: u64 = iextract.classify_decl(line, line.len);
+    if dk == 0 {
+        return empty_sym();
+    }
+    let start: u64 = select(dk == 1 || dk == 3, 7, select(dk == 4, 4, 3));
+    if start >= line.len {
+        return empty_sym();
+    }
+    iterate i up_to 48 carrying acc: SymEntry = SymEntry {
+        decl_kind: dk, sym_len: 0, sym: [0; 48], owner_digest: owner_digest, seq: seq
+    } {
+        let pos: u64 = start +% i;
+        let in_range: bool = pos < line.len;
+        let safe_pos: u64 = select(in_range && line.len > 0, pos, 0);
+        let ch: byte = select(in_range && line.len > 0, line[safe_pos], 0);
+        let keep: bool = in_range && acc.sym_len == i && is_sym_char(ch);
+        next acc = select(
+            keep,
+            SymEntry {
+                decl_kind: dk,
+                sym_len: acc.sym_len +% 1,
+                sym: replace(acc.sym, i, ch),
+                owner_digest: owner_digest,
+                seq: seq
+            },
+            acc
+        );
+    }
+    return acc;
+}
+
+record LineScanState {
+    offset: u64,
+    syms: SymTable,
+    seq: u64
+}
+
+fn slice_raw_line(raw: [byte; up_to 64], trim_start: u64, line_len: u64) -> (result: [byte; up_to 64]) {
+    if trim_start >= line_len || line_len > raw.len {
+        return [];
+    }
+    let sz: u64 = line_len -% trim_start;
+    let z: [byte; 64] = [0; 64];
+    let buf: [byte; 64] = copy_span(z, 0, raw, trim_start, sz);
+    return buf[0..sz];
+}
+
+fn scan_mncs_symbols(
+    idx: u64,
+    file_size: u64,
+    owner_digest: u64,
+    existing_syms: SymTable
+) -> (result: SymTable)
+    capability fs_root
+    effect fs_read authorized_by fs_root
+{
+    let init: LineScanState = LineScanState { offset: 0, syms: existing_syms, seq: 0 };
+    iterate ln up_to 24 carrying st: LineScanState = init {
+        let active: bool = st.offset < file_size && st.syms.count < 64;
+        let rem: u64 = select(active, file_size -% st.offset, 0);
+        let rlen: u64 = select(rem > 64, 64, rem);
+        let raw: [byte; up_to 64] = safe_read_bytes(active, idx, st.offset, rlen);
+        iterate k over raw carrying nl: u64 = 1024 {
+            next nl = select(nl < 1024, nl, select(raw[k] == 10, k, 1024));
+        }
+        let line_len: u64 = select(nl < 1024, nl, raw.len);
+        iterate t over raw carrying lead: u64 = 1024 {
+            let live: bool = t < line_len;
+            let sp: bool = live && (raw[t] == 32 || raw[t] == 9);
+            next lead = select(lead < 1024, lead, select(live && !sp, t, 1024));
+        }
+        let trim_start: u64 = select(lead < 1024, lead, line_len);
+        let trimmed: [byte; up_to 64] = select(active, slice_raw_line(raw, trim_start, line_len), []);
+        let sym: SymEntry = select(active, extract_sym_from_line(trimmed, owner_digest, st.seq), empty_sym());
+        let got_sym: bool = active && sym.decl_kind > 0 && sym.sym_len > 0 && st.syms.count < 64;
+        let slot: u64 = select(got_sym, st.syms.count, 0);
+        let next_syms: SymTable = select(
+            got_sym,
+            SymTable { items: replace(st.syms.items, slot, sym), count: st.syms.count +% 1 },
+            st.syms
+        );
+        let next_off: u64 = select(active, st.offset +% select(nl < 1024, nl +% 1, raw.len), st.offset);
+        next st = LineScanState {
+            offset: next_off,
+            syms: next_syms,
+            seq: st.seq +% select(got_sym, 1, 0)
+        };
+    }
+    return st.syms;
+}
+
+fn doc_less(a: DocEntry, b: DocEntry) -> (result: bool) {
+    let va: [byte; up_to 64] = name32_to_view(a.name, a.name_len);
+    let vb: [byte; up_to 64] = name32_to_view(b.name, b.name_len);
+    return iorder.record_less(a.kind, va, a.name_len, 0, b.kind, vb, b.name_len, 0);
+}
+
+fn insert_doc_sorted(tbl: DocTable, item: DocEntry) -> (result: DocTable) {
+    if tbl.count >= 64 {
+        return tbl;
+    }
+    iterate i up_to 64 carrying pos: u64 = tbl.count {
+        let live: bool = i < tbl.count;
+        let earlier: bool = live && pos == tbl.count && doc_less(item, tbl.items[i]);
+        next pos = select(earlier, i, pos);
+    }
+    let new_cnt: u64 = tbl.count +% 1;
+    iterate k up_to 64 carrying out: [DocEntry; 64] = tbl.items {
+        let in_new: bool = k < new_cnt;
+        let is_pos: bool = k == pos;
+        let after_pos: bool = in_new && k > pos;
+        let src_k: u64 = select(after_pos, k -% 1, 0);
+        let val: DocEntry = select(is_pos, item, tbl.items[src_k]);
+        next out = select(is_pos || after_pos, replace(out, k, val), out);
+    }
+    return DocTable { items: out, count: new_cnt };
+}
+
+fn load_gen_docs(gen: u64) -> (result: DocTable)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+{
+    let idx: u64 = fsd.fs_find_entry(enc.make_gen_filename(gen));
+    if idx >= 1024 {
+        return empty_doc_table();
+    }
+    if fs_entry_kind_at(idx) != 0 {
+        return empty_doc_table();
+    }
+    let sz: u64 = fs_entry_size_at(idx);
+    if sz < 128 {
+        return empty_doc_table();
+    }
+    let hdr: [byte; up_to 64] = fs_read_bytes_at(idx, 0, 64);
+    let doc_cnt: u64 = enc.get_u64_be(hdr, 12);
+    let lim: u64 = select(doc_cnt <= 64, doc_cnt, 64);
+    iterate i up_to 64 carrying tbl: DocTable = empty_doc_table() {
+        let live: bool = i < lim && ((i +% 1) *% 64 +% 64) <= sz;
+        let raw: [byte; up_to 64] = safe_read_bytes(live, idx, (i +% 1) *% 64, 64);
+        let d: DocEntry = select(live, decode_doc_record(raw), empty_doc());
+        let ok: bool = live && d.name_len > 0 && tbl.count < 64;
+        let slot: u64 = select(ok, tbl.count, 0);
+        next tbl = select(
+            ok,
+            DocTable { items: replace(tbl.items, slot, d), count: tbl.count +% 1 },
+            tbl
+        );
+    }
+    return tbl;
+}
+
+fn find_prev_doc(prev: DocTable, name: [byte; up_to 64]) -> (result: u64) {
+    iterate i up_to 64 carrying found: u64 = 1024 {
+        let live: bool = i < prev.count && found == 1024;
+        let vn: [byte; up_to 64] = select(live, name32_to_view(prev.items[i].name, prev.items[i].name_len), []);
+        let eq: bool = live && fsd.bytes_eq_64(vn, name);
+        next found = select(eq, i, found);
+    }
+    return found;
+}
+
+record ScanAccum {
+    docs: DocTable,
+    syms: SymTable,
+    reused: u64,
+    added: u64,
+    modified: u64
+}
+
+fn compute_fingerprint(docs: DocTable) -> (result: u64) {
+    iterate i up_to 64 carrying fp: u64 = idigest.empty_digest() {
+        let live: bool = i < docs.count;
+        let rec: [byte; 64] = select(live, encode_doc_record(docs.items[i]), [0; 64]);
+        let view: [byte; up_to 64] = enc.fixed64_to_view(rec);
+        next fp = select(live, idigest.fold_window(fp, view, 64), fp);
+    }
+    return fp;
+}
+
+fn build_or_update(incremental: bool, watch_only_if_changed: bool) -> (result: BuildReceipt)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let head: HeadInfo = read_head();
+    let use_prev: bool = (incremental || watch_only_if_changed) && head.valid;
+    let prev_docs: DocTable = select(use_prev, load_gen_docs(head.gen), empty_doc_table());
+    let next_gen: u64 = select(head.valid, head.gen +% 1, 0);
+
+    let total_entries: u64 = fs_list_count();
+    let scan_lim: u64 = select(total_entries <= 64, total_entries, 64);
+
+    let init_acc: ScanAccum = ScanAccum {
+        docs: empty_doc_table(), syms: empty_sym_table(), reused: 0, added: 0, modified: 0
+    };
+    iterate i up_to 64 carrying acc: ScanAccum = init_acc {
+        let live: bool = i < scan_lim;
+        let kind_fs: u64 = safe_entry_kind(live, i);
+        let fname: [byte; up_to 64] = safe_entry_name(live, i);
+        let is_corpus_file: bool = live && kind_fs == 0 && !enc.starts_with_idx_prefix(fname);
+        let fsize: u64 = safe_entry_size(is_corpus_file, i);
+        let ext: [byte; up_to 8] = select(is_corpus_file, enc.extract_extension(fname), []);
+        let fkind: u64 = select(is_corpus_file, ikind.classify_kind(ext, ext.len), 0);
+        let wd: idigest.WinDigest = safe_fold_file(is_corpus_file, i, fsize);
+        let doc: DocEntry = select(
+            is_corpus_file,
+            DocEntry {
+                kind: fkind,
+                name_len: select(fname.len <= 32, fname.len, 32),
+                name: copy_name_to_32(fname),
+                digest: wd.state,
+                size: fsize,
+                words: wd.words,
+                lines: wd.lines
+            },
+            empty_doc()
+        );
+
+        let prev_pos: u64 = select(is_corpus_file && use_prev, find_prev_doc(prev_docs, fname), 1024);
+        let prev_present: bool = prev_pos < 64;
+        let safe_prev: u64 = select(prev_present, prev_pos, 0);
+        let prev_dig: u64 = select(prev_present, prev_docs.items[safe_prev].digest, 0);
+        let chg: u64 = select(
+            is_corpus_file && use_prev,
+            iorder.classify_change(prev_present, prev_dig, true, doc.digest),
+            1
+        );
+
+        let next_syms: SymTable = safe_scan_mncs_symbols(
+            is_corpus_file && fkind == 1, i, fsize, doc.digest, acc.syms
+        );
+        next acc = select(
+            is_corpus_file,
+            ScanAccum {
+                docs: insert_doc_sorted(acc.docs, doc),
+                syms: next_syms,
+                reused: acc.reused +% select(use_prev && chg == 0, 1, 0),
+                added: acc.added +% select(chg == 1, 1, 0),
+                modified: acc.modified +% select(chg == 3, 1, 0)
+            },
+            acc
+        );
+    }
+
+    let removed_cnt: u64 = select(
+        use_prev && prev_docs.count > (acc.reused +% acc.modified),
+        prev_docs.count -% (acc.reused +% acc.modified),
+        0
+    );
+
+    let fp: u64 = compute_fingerprint(acc.docs);
+    let any_change: bool = !use_prev || acc.added > 0 || acc.modified > 0 || removed_cnt > 0;
+
+    if watch_only_if_changed && !any_change {
+        let z0: [byte; 64] = [0; 64];
+        let seed_hdr: [byte; 64] = enc.put_u64_be(enc.put_u64_be(z0, 0, fp), 8, acc.docs.count);
+        let hash32: [byte; 32] = sha256.digest_standard(enc.fixed64_to_view(seed_hdr));
+        return BuildReceipt {
+            ok: true,
+            generation: head.gen,
+            doc_count: acc.docs.count,
+            sym_count: acc.syms.count,
+            reused_count: acc.reused,
+            added_count: 0,
+            modified_count: 0,
+            removed_count: 0,
+            fingerprint: fp,
+            index_hash: hash32,
+            sync_barriers: 0,
+            changed: false
+        };
+    }
+
+    let zh: [byte; 64] = [0; 64];
+    let h0: [byte; 64] = replace(replace(replace(replace(zh, 0, 77), 1, 73), 2, 71), 3, 49);
+    let h1: [byte; 64] = enc.put_u64_be(h0, 4, next_gen);
+    let h2: [byte; 64] = enc.put_u64_be(h1, 12, acc.docs.count);
+    let h3: [byte; 64] = enc.put_u64_be(h2, 20, acc.syms.count);
+    let hdr_rec: [byte; 64] = enc.put_u64_be(h3, 28, fp);
+    let hdr_view: [byte; up_to 64] = enc.fixed64_to_view(hdr_rec);
+
+    let old_tmp: u64 = fsd.fs_find_entry(enc.gen_tmp_filename());
+    let _del_old: u64 = safe_delete_entry(old_tmp < 1024, old_tmp);
+    let tmp_idx: u64 = fs_create_file(enc.gen_tmp_filename(), hdr_view);
+
+    let chk0: u64 = idigest.fold_window(idigest.empty_digest(), hdr_view, 64);
+
+    iterate d_i up_to 64 carrying chk_d: u64 = chk0 {
+        let live: bool = d_i < acc.docs.count;
+        let drec: [byte; up_to 64] = select(live, enc.fixed64_to_view(encode_doc_record(acc.docs.items[d_i])), []);
+        let _w: u64 = safe_append_bytes(live, tmp_idx, drec);
+        next chk_d = select(live, idigest.fold_window(chk_d, drec, 64), chk_d);
+    }
+
+    iterate s_i up_to 64 carrying chk_s: u64 = chk_d {
+        let live: bool = s_i < acc.syms.count;
+        let srec: [byte; up_to 64] = select(live, enc.fixed64_to_view(encode_sym_record(acc.syms.items[s_i])), []);
+        let _w: u64 = safe_append_bytes(live, tmp_idx, srec);
+        next chk_s = select(live, idigest.fold_window(chk_s, srec, 64), chk_s);
+    }
+
+    let sha_in0: [byte; 64] = enc.put_u64_be([0; 64], 0, fp);
+    let sha_in1: [byte; 64] = enc.put_u64_be(sha_in0, 8, acc.docs.count);
+    let sha_in2: [byte; 64] = enc.put_u64_be(sha_in1, 16, acc.syms.count);
+    let sha_in3: [byte; 64] = enc.put_u64_be(sha_in2, 24, chk_s);
+    let hash32: [byte; 32] = sha256.digest_standard(enc.fixed64_to_view(sha_in3));
+
+    let zf: [byte; 64] = [0; 64];
+    let f0: [byte; 64] = replace(replace(replace(replace(zf, 0, 77), 1, 73), 2, 70), 3, 49);
+    let f1: [byte; 64] = enc.put_u64_be(f0, 4, acc.docs.count +% acc.syms.count);
+    let f2: [byte; 64] = enc.put_u64_be(f1, 12, chk_s);
+    iterate bi up_to 32 carrying fbuf: [byte; 64] = f2 {
+        next fbuf = replace(fbuf, 20 +% bi, hash32[bi]);
+    }
+    let _wf: u64 = fs_append_bytes_at(tmp_idx, enc.fixed64_to_view(fbuf));
+
+    let sy1: u64 = fs_sync_at(tmp_idx);
+    let gen_idx: u64 = fs_rename_at(tmp_idx, enc.make_gen_filename(next_gen));
+    let sy2: u64 = fs_sync_at(gen_idx);
+
+    let head_bytes: [byte; up_to 64] = encode_head_record(next_gen, acc.docs.count, fp);
+    let head_rec: fsd.DurableOpReceipt = fsd.fs_durable_replace(
+        enc.head_filename(), enc.head_tmp_filename(), head_bytes, 0, false
+    );
+
+    return BuildReceipt {
+        ok: head_rec.status == 0 && head_rec.verified_readback,
+        generation: next_gen,
+        doc_count: acc.docs.count,
+        sym_count: acc.syms.count,
+        reused_count: acc.reused,
+        added_count: acc.added,
+        modified_count: acc.modified,
+        removed_count: removed_cnt,
+        fingerprint: fp,
+        index_hash: hash32,
+        sync_barriers: sy1 +% sy2 +% head_rec.sync_barriers,
+        changed: true
+    };
+}
+
+record QueryAccum {
+    count: u64,
+    w: bw.ByteWriter
+}
+
+fn query_persisted(mode: u64, filter_arg: [byte; up_to 1024]) -> (result: QueryMatchSet)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+{
+    let head: HeadInfo = read_head();
+    if !head.valid {
+        return QueryMatchSet {
+            ok: false, generation: 0, fingerprint: 0, match_count: 0, json_payload: []
+        };
+    }
+    let gidx: u64 = fsd.fs_find_entry(enc.make_gen_filename(head.gen));
+    if gidx >= 1024 {
+        return QueryMatchSet {
+            ok: false, generation: head.gen, fingerprint: head.fingerprint, match_count: 0, json_payload: []
+        };
+    }
+    if fs_entry_kind_at(gidx) != 0 {
+        return QueryMatchSet {
+            ok: false, generation: head.gen, fingerprint: head.fingerprint, match_count: 0, json_payload: []
+        };
+    }
+    let sz: u64 = fs_entry_size_at(gidx);
+    if sz < 128 {
+        return QueryMatchSet {
+            ok: false, generation: head.gen, fingerprint: head.fingerprint, match_count: 0, json_payload: []
+        };
+    }
+    let hdr: [byte; up_to 64] = fs_read_bytes_at(gidx, 0, 64);
+    let doc_cnt: u64 = enc.get_u64_be(hdr, 12);
+    let sym_cnt: u64 = enc.get_u64_be(hdr, 20);
+    let qkind: u64 = select(mode == 2, enc.parse_u64_arg(filter_arg), 0);
+
+    if mode == 3 {
+        let lim_s: u64 = select(sym_cnt <= 64, sym_cnt, 64);
+        iterate i up_to 64 carrying qa: QueryAccum = QueryAccum { count: 0, w: bw.put(bw.open(), 91) } {
+            let off: u64 = (1 +% doc_cnt +% i) *% 64;
+            let live: bool = i < lim_s && (off +% 64) <= sz;
+            let raw: [byte; up_to 64] = safe_read_bytes(live, gidx, off, 64);
+            let s: SymEntry = select(live, decode_sym_record(raw), empty_sym());
+            let sview: [byte; up_to 64] = select(live, sym48_to_view(s.sym, s.sym_len), []);
+            let matched: bool = live && s.sym_len > 0 && enc.view_eq_arg(sview, filter_arg);
+            let w0: bw.ByteWriter = select(matched && qa.count > 0, bw.put(qa.w, 44), qa.w);
+            let w1: bw.ByteWriter = select(matched, bw.put(w0, 34), w0);
+            let w2: bw.ByteWriter = select(matched, enc.put_view64(w1, sview), w1);
+            let w3: bw.ByteWriter = select(matched, bw.put(w2, 34), w2);
+            next qa = QueryAccum {
+                count: qa.count +% select(matched, 1, 0),
+                w: w3
+            };
+        }
+        return QueryMatchSet {
+            ok: true, generation: head.gen, fingerprint: head.fingerprint,
+            match_count: qa.count, json_payload: bw.finish(bw.put(qa.w, 93))
+        };
+    }
+
+    let lim_d: u64 = select(doc_cnt <= 64, doc_cnt, 64);
+    iterate i up_to 64 carrying qa: QueryAccum = QueryAccum { count: 0, w: bw.put(bw.open(), 91) } {
+        let off: u64 = (1 +% i) *% 64;
+        let live: bool = i < lim_d && (off +% 64) <= sz;
+        let raw: [byte; up_to 64] = safe_read_bytes(live, gidx, off, 64);
+        let d: DocEntry = select(live, decode_doc_record(raw), empty_doc());
+        let nview: [byte; up_to 64] = select(live, name32_to_view(d.name, d.name_len), []);
+        let m_all: bool = mode == 0;
+        let m_path: bool = mode == 1 && enc.view_eq_arg(nview, filter_arg);
+        let m_kind: bool = mode == 2 && d.kind == qkind;
+        let matched: bool = live && d.name_len > 0 && (m_all || m_path || m_kind);
+        let w0: bw.ByteWriter = select(matched && qa.count > 0, bw.put(qa.w, 44), qa.w);
+        let w1: bw.ByteWriter = select(matched, bw.put(w0, 34), w0);
+        let w2: bw.ByteWriter = select(matched, enc.put_view64(w1, nview), w1);
+        let w3: bw.ByteWriter = select(matched, bw.put(w2, 34), w2);
+        next qa = QueryAccum {
+            count: qa.count +% select(matched, 1, 0),
+            w: w3
+        };
+    }
+    return QueryMatchSet {
+        ok: true, generation: head.gen, fingerprint: head.fingerprint,
+        match_count: qa.count, json_payload: bw.finish(bw.put(qa.w, 93))
+    };
+}
+
+fn check_store() -> (result: CheckReport)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+{
+    let total_entries: u64 = fs_list_count();
+    let lim: u64 = select(total_entries <= 128, total_entries, 128);
+    iterate i up_to 128 carrying tmps: u64 = 0 {
+        let live: bool = i < lim;
+        let nm: [byte; up_to 64] = safe_entry_name(live, i);
+        next tmps = tmps +% select(live && enc.is_idx_tmp_file(nm), 1, 0);
+    }
+
+    let hidx: u64 = fsd.fs_find_entry(enc.head_filename());
+    if hidx >= 1024 {
+        return CheckReport {
+            ok: false, head_valid: false, gen_valid: false, checksum_valid: false,
+            generation: 0, doc_count: 0, sym_count: 0, orphan_tmps: tmps, error_code: 1
+        };
+    }
+    let head: HeadInfo = read_head();
+    if !head.valid {
+        return CheckReport {
+            ok: false, head_valid: false, gen_valid: false, checksum_valid: false,
+            generation: 0, doc_count: 0, sym_count: 0, orphan_tmps: tmps, error_code: 2
+        };
+    }
+
+    let gidx: u64 = fsd.fs_find_entry(enc.make_gen_filename(head.gen));
+    if gidx >= 1024 {
+        return CheckReport {
+            ok: false, head_valid: true, gen_valid: false, checksum_valid: false,
+            generation: head.gen, doc_count: head.doc_count, sym_count: 0, orphan_tmps: tmps, error_code: 3
+        };
+    }
+    if fs_entry_kind_at(gidx) != 0 {
+        return CheckReport {
+            ok: false, head_valid: true, gen_valid: false, checksum_valid: false,
+            generation: head.gen, doc_count: head.doc_count, sym_count: 0, orphan_tmps: tmps, error_code: 3
+        };
+    }
+
+    let sz: u64 = fs_entry_size_at(gidx);
+    if sz < 128 || (sz % 64) != 0 {
+        return CheckReport {
+            ok: false, head_valid: true, gen_valid: false, checksum_valid: false,
+            generation: head.gen, doc_count: head.doc_count, sym_count: 0, orphan_tmps: tmps, error_code: 4
+        };
+    }
+
+    let hdr: [byte; up_to 64] = fs_read_bytes_at(gidx, 0, 64);
+    if hdr.len != 64 {
+        return CheckReport {
+            ok: false, head_valid: true, gen_valid: false, checksum_valid: false,
+            generation: head.gen, doc_count: head.doc_count, sym_count: 0, orphan_tmps: tmps, error_code: 4
+        };
+    }
+    let hdr_magic: bool = hdr[0] == 77 && hdr[1] == 73 && hdr[2] == 71 && hdr[3] == 49;
+    let doc_cnt: u64 = enc.get_u64_be(hdr, 12);
+    let sym_cnt: u64 = enc.get_u64_be(hdr, 20);
+    let expected_sz: u64 = (2 +% doc_cnt +% sym_cnt) *% 64;
+    if !hdr_magic || sz != expected_sz || doc_cnt != head.doc_count {
+        return CheckReport {
+            ok: false, head_valid: true, gen_valid: false, checksum_valid: false,
+            generation: head.gen, doc_count: doc_cnt, sym_count: sym_cnt, orphan_tmps: tmps, error_code: 4
+        };
+    }
+
+    let body_recs: u64 = 1 +% doc_cnt +% sym_cnt;
+    iterate r up_to 130 carrying chk: u64 = idigest.empty_digest() {
+        let live: bool = r < body_recs;
+        let chunk: [byte; up_to 64] = safe_read_bytes(live, gidx, r *% 64, 64);
+        next chk = select(live, idigest.fold_window(chk, chunk, 64), chk);
+    }
+
+    let ftr: [byte; up_to 64] = fs_read_bytes_at(gidx, body_recs *% 64, 64);
+    if ftr.len != 64 {
+        return CheckReport {
+            ok: false, head_valid: true, gen_valid: false, checksum_valid: false,
+            generation: head.gen, doc_count: doc_cnt, sym_count: sym_cnt, orphan_tmps: tmps, error_code: 4
+        };
+    }
+    let ftr_magic: bool = ftr[0] == 77 && ftr[1] == 73 && ftr[2] == 70 && ftr[3] == 49;
+    let stored_chk: u64 = enc.get_u64_be(ftr, 12);
+    let chk_ok: bool = ftr_magic && stored_chk == chk;
+
+    return CheckReport {
+        ok: chk_ok,
+        head_valid: true,
+        gen_valid: ftr_magic,
+        checksum_valid: chk_ok,
+        generation: head.gen,
+        doc_count: doc_cnt,
+        sym_count: sym_cnt,
+        orphan_tmps: tmps,
+        error_code: select(chk_ok, 0, 5)
+    };
+}
+
+fn pin_generation(gen: u64) -> (result: bool)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let gidx: u64 = fsd.fs_find_entry(enc.make_gen_filename(gen));
+    if gidx >= 1024 {
+        return false;
+    }
+    let rec: fsd.DurableOpReceipt = fsd.fs_durable_create(
+        enc.make_pin_filename(gen), [80, 73, 78, 49]
+    );
+    return rec.status == 0;
+}
+
+fn unpin_generation(gen: u64) -> (result: bool)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let pidx: u64 = fsd.fs_find_entry(enc.make_pin_filename(gen));
+    if pidx >= 1024 {
+        return false;
+    }
+    let _d: u64 = fs_delete_at(pidx);
+    return true;
+}
+
+record ReclaimScan {
+    deleted_gens: u64,
+    preserved_pinned: u64,
+    deleted_tmps: u64
+}
+
+fn reclaim_or_compact(clean_tmps: bool) -> (result: ReclaimReport)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let head: HeadInfo = read_head();
+    if !head.valid {
+        return ReclaimReport { ok: false, head_gen: 0, deleted_gens: 0, preserved_pinned: 0, deleted_tmps: 0 };
+    }
+    let init_r: ReclaimScan = ReclaimScan { deleted_gens: 0, preserved_pinned: 0, deleted_tmps: 0 };
+    iterate pass up_to 32 carrying st: ReclaimScan = init_r {
+        let cnt: u64 = fs_list_count();
+        let lim: u64 = select(cnt <= 128, cnt, 128);
+        iterate i up_to 128 carrying target_idx: u64 = 1024 {
+            let live: bool = i < lim && target_idx == 1024;
+            let nm: [byte; up_to 64] = safe_entry_name(live, i);
+            let is_gen: bool = live && enc.is_idx_gen_file(nm);
+            let gnum: u64 = select(is_gen, enc.parse_4digit_at(nm, 9), 999999);
+            let is_old_gen: bool = is_gen && gnum < head.gen;
+            let pinned: bool = safe_find_pin(is_old_gen, gnum);
+            let del_gen: bool = is_old_gen && !pinned;
+            let del_tmp: bool = live && clean_tmps && enc.is_idx_tmp_file(nm);
+            next target_idx = select(del_gen || del_tmp, i, target_idx);
+        }
+        let found: bool = target_idx < 1024;
+        let tname: [byte; up_to 64] = safe_entry_name(found, target_idx);
+        let was_tmp: bool = found && enc.is_idx_tmp_file(tname);
+        let _del: u64 = safe_delete_entry(found, target_idx);
+        next st = ReclaimScan {
+            deleted_gens: st.deleted_gens +% select(found && !was_tmp, 1, 0),
+            preserved_pinned: st.preserved_pinned,
+            deleted_tmps: st.deleted_tmps +% select(found && was_tmp, 1, 0)
+        };
+    }
+
+    let final_cnt: u64 = fs_list_count();
+    let flim: u64 = select(final_cnt <= 128, final_cnt, 128);
+    iterate j up_to 128 carrying pinned_kept: u64 = 0 {
+        let live: bool = j < flim;
+        let nm: [byte; up_to 64] = safe_entry_name(live, j);
+        let is_gen: bool = live && enc.is_idx_gen_file(nm);
+        let gnum: u64 = select(is_gen, enc.parse_4digit_at(nm, 9), 999999);
+        let kept: bool = is_gen && gnum < head.gen;
+        next pinned_kept = pinned_kept +% select(kept, 1, 0);
+    }
+
+    return ReclaimReport {
+        ok: true,
+        head_gen: head.gen,
+        deleted_gens: st.deleted_gens,
+        preserved_pinned: pinned_kept,
+        deleted_tmps: st.deleted_tmps
+    };
+}

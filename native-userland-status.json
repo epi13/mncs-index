@@ -1,20 +1,35 @@
 {
   "schema_version": "mncs.native-userland-status/1",
   "repository_id": "mncs-index",
-  "status": "derived_native_kernel_with_store_projection_adapter",
-  "canonical_entrypoint": "DerivedStoreIndex over Store commit-feed and typed relation records",
+  "status": "gen10_native_operational_engine_with_retained_host_concurrency_oracle",
+  "canonical_entrypoint": "apps/mncs-index-native.json (programs/mncs_index_cli.mncs)",
   "native_sources": {
-    "store_generation_freshness": "src/store_feed.mncs",
-    "existing_discovery_and_query_kernels": "src/*.mncs"
+    "native_cli": "programs/mncs_index_cli.mncs",
+    "native_engine": "src/native/engine.mncs",
+    "native_encoding": "src/native/encoding.mncs",
+    "kernels": "src/*.mncs"
   },
-  "derived_only_surfaces": [
-    "runner/mncs_index/store_feed.py::DerivedStoreIndex",
-    "runner/mncs_index/query.py query structures"
+  "native_test_suites": [
+    "tests/native/index_engine_tests.mncs"
   ],
-  "migration_shadow": {
-    "path": "runner/mncs_index/store.py",
-    "status": "legacy_reference_persistence_driver",
-    "policy": "do not extend as a competing canonical Store; parity and cutover remain scheduled"
-  },
-  "next_migration_slice": "route Index publication and MVCC snapshots through mncs-store after the Store feed adapter is wired to a live Store instance"
+  "native_operational_commands": [
+    "build",
+    "build-inc",
+    "watch-step",
+    "query-all",
+    "query-path",
+    "query-kind",
+    "query-symbol",
+    "check",
+    "pin",
+    "unpin",
+    "reclaim",
+    "compact"
+  ],
+  "retained_host_surfaces": [
+    {
+      "path": "runner/mncs_index/",
+      "reason": "Controlled retention pending upstream MNCS-Lang runtime support for PRESS-001 (OS thread pools), PRESS-002 (blocking MPMC channels), PRESS-003 (recursive subdirectory traversal), PRESS-013 (cross-process flock), and PRESS-017 (cross-process PID-liveness pin reaping). Never invoked by the native production CLI path."
+    }
+  ]
 }

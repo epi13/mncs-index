@@ -1,0 +1,93 @@
+mncs 0.19;
+
+module mncs.index.tests.native_engine;
+
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.index.digest as idigest;
+use mncs.index.kind.v1 as ikind;
+use mncs.index.extract.v1 as iextract;
+use mncs.index.order.v1 as iorder;
+use mncs.index.partition.v1 as ipart;
+use mncs.index.store_feed.v1 as ifeed;
+use mncs.index.native.encoding.v1 as enc;
+use mncs.index.native.engine.v1 as eng;
+
+test kernels_digest_kind_order_partition_and_feed() -> (result: TestResult) {
+    // 1. Digest: empty vs non-empty & order-sensitive combine
+    let d0: u64 = idigest.empty_digest();
+    let w1: idigest.WinDigest = idigest.leaf_window(d0, [104, 105, 32, 97, 10], 5, false); // "hi a\n"
+    let c_ab: u64 = idigest.combine(w1.state, 42);
+    let c_ba: u64 = idigest.combine(42, w1.state);
+
+    // 2. Kind classification
+    let k_mncs: u64 = ikind.classify_kind([109, 110, 99, 115], 4);
+    let k_md: u64 = ikind.classify_kind([109, 100], 2);
+    let k_json: u64 = ikind.classify_kind([106, 115, 111, 110], 4);
+
+    // 3. Order & change classification
+    let less_ab: bool = iorder.path_less([97, 46, 109, 110, 99, 115], 6, [98, 46, 109, 110, 99, 115], 6);
+    let chg_same: u64 = iorder.classify_change(true, 100, true, 100);
+    let chg_mod: u64 = iorder.classify_change(true, 100, true, 200);
+    let chg_add: u64 = iorder.classify_change(false, 0, true, 100);
+    let chg_rem: u64 = iorder.classify_change(true, 100, false, 0);
+
+    // 4. Distributed partition admission & completeness
+    let p_admit: u64 = ipart.admit_delivery(5, 5, false, false, 10, 100);
+    let p_dup: u64 = ipart.admit_delivery(5, 5, true, true, 10, 100);
+    let p_conflict: u64 = ipart.admit_delivery(5, 5, true, false, 10, 100);
+    let p_stale: u64 = ipart.admit_delivery(5, 4, false, false, 10, 100);
+    let p_comp: u64 = ipart.merge_completeness(4, 4, 0);
+    let p_incomp: u64 = ipart.merge_completeness(4, 3, 0);
+
+    // 5. Store feed freshness
+    let f_ok: bool = ifeed.query_admit(7, 7, 10);
+    let f_stale: bool = ifeed.query_admit(6, 7, 10);
+
+    return from_assertion(equals_bool(
+        true,
+        w1.words == 2 && w1.lines == 1 && c_ab != c_ba
+            && k_mncs == 1 && k_md == 2 && k_json == 3
+            && less_ab && chg_same == 0 && chg_mod == 3 && chg_add == 1 && chg_rem == 2
+            && p_admit == 0 && p_dup == 1 && p_conflict == 2 && p_stale == 3
+            && p_comp == 0 && p_incomp == 1
+            && f_ok && !f_stale,
+        70101
+    ));
+}
+
+test over_32_byte_symbol_extraction_and_record_roundtrip() -> (result: TestResult) {
+    // "fn very_long_symbol_name_exceeding_thirty_two_bytes()" -> 48-byte symbol extraction (>32B!)
+    let line: [byte; up_to 64] = [
+        102, 110, 32,
+        118, 101, 114, 121, 95, 108, 111, 110, 103, 95, 115, 121, 109, 98, 111, 108, 95,
+        110, 97, 109, 101, 95, 101, 120, 99, 101, 101, 100, 105, 110, 103, 95, 51, 50, 95, 98, 121, 116, 101, 115,
+        40, 41
+    ];
+    let sym: eng.SymEntry = eng.extract_sym_from_line(line, 12345, 7);
+    let encoded: [byte; 64] = eng.encode_sym_record(sym);
+    let decoded: eng.SymEntry = eng.decode_sym_record(enc.fixed64_to_view(encoded));
+
+    // Doc record roundtrip + canonical sort
+    let d_b: eng.DocEntry = eng.DocEntry {
+        kind: 1, name_len: 6, name: eng.copy_name_to_32([98, 46, 109, 110, 99, 115]),
+        digest: 222, size: 10, words: 2, lines: 1
+    };
+    let d_a: eng.DocEntry = eng.DocEntry {
+        kind: 1, name_len: 6, name: eng.copy_name_to_32([97, 46, 109, 110, 99, 115]),
+        digest: 111, size: 12, words: 3, lines: 2
+    };
+    let s1: eng.DocTable = eng.insert_doc_sorted(eng.empty_doc_table(), d_b);
+    let s2: eng.DocTable = eng.insert_doc_sorted(s1, d_a);
+    let d_enc: [byte; 64] = eng.encode_doc_record(d_a);
+    let d_dec: eng.DocEntry = eng.decode_doc_record(enc.fixed64_to_view(d_enc));
+
+    return from_assertion(equals_bool(
+        true,
+        sym.decl_kind == 2 && sym.sym_len == 40
+            && decoded.decl_kind == 2 && decoded.sym_len == 40 && decoded.owner_digest == 12345 && decoded.seq == 7
+            && s2.count == 2 && s2.items[0].digest == 111 && s2.items[1].digest == 222
+            && d_dec.kind == 1 && d_dec.digest == 111 && d_dec.size == 12 && d_dec.words == 3 && d_dec.lines == 2,
+        70102
+    ));
+}

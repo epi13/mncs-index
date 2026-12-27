@@ -20,3 +20,6 @@ target/
 # Python test caches
 __pycache__/
 .pytest_cache/
+
+# Transient native-application cache
+apps/.mncs/cache/

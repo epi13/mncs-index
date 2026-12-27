@@ -1,0 +1,191 @@
+mncs 0.19;
+
+// Real operational Gen-10 native MNCS Index CLI (`mncs-gen10 run-app`).
+module mncs.index.native.cli.v1;
+
+use mncs.std.application.v1 as app;
+use mncs.std.byte_writer.v1 as bw;
+use mncs.std.hex.v1 as hex;
+use mncs.index.native.encoding.v1 as enc;
+use mncs.index.native.engine.v1 as eng;
+
+fn exact_cmd(arg: [byte; up_to 1024], name: [byte; up_to 32]) -> (result: bool) {
+    if arg.len != name.len {
+        return false;
+    }
+    iterate i over name carrying same: bool = true {
+        next same = same && arg[i] == name[i];
+    }
+    return same;
+}
+
+fn format_build_json(r: eng.BuildReceipt) -> (result: [byte; up_to 1024]) {
+    let h64: [byte; 64] = hex.encode_digest_64(r.index_hash);
+    let hview: [byte; up_to 64] = enc.fixed64_to_view(h64);
+    let w0: bw.ByteWriter = enc.put_view64(bw.open(), [123, 34, 111, 107, 34, 58]);
+    let w1: bw.ByteWriter = select(r.ok, enc.put_view64(w0, [116, 114, 117, 101]), enc.put_view64(w0, [102, 97, 108, 115, 101]));
+    let w2: bw.ByteWriter = bw.put_u64(enc.put_view64(w1, [44, 34, 103, 101, 110, 101, 114, 97, 116, 105, 111, 110, 34, 58]), r.generation);
+    let w3: bw.ByteWriter = bw.put_u64(enc.put_view64(w2, [44, 34, 102, 105, 108, 101, 115, 34, 58]), r.doc_count);
+    let w4: bw.ByteWriter = bw.put_u64(enc.put_view64(w3, [44, 34, 115, 121, 109, 98, 111, 108, 115, 34, 58]), r.sym_count);
+    let w5: bw.ByteWriter = bw.put_u64(enc.put_view64(w4, [44, 34, 114, 101, 117, 115, 101, 100, 34, 58]), r.reused_count);
+    let w6: bw.ByteWriter = bw.put_u64(enc.put_view64(w5, [44, 34, 97, 100, 100, 101, 100, 34, 58]), r.added_count);
+    let w7: bw.ByteWriter = bw.put_u64(enc.put_view64(w6, [44, 34, 109, 111, 100, 105, 102, 105, 101, 100, 34, 58]), r.modified_count);
+    let w8: bw.ByteWriter = bw.put_u64(enc.put_view64(w7, [44, 34, 114, 101, 109, 111, 118, 101, 100, 34, 58]), r.removed_count);
+    let w9: bw.ByteWriter = enc.put_view64(w8, [44, 34, 99, 104, 97, 110, 103, 101, 100, 34, 58]);
+    let w10: bw.ByteWriter = select(r.changed, enc.put_view64(w9, [116, 114, 117, 101]), enc.put_view64(w9, [102, 97, 108, 115, 101]));
+    let w11: bw.ByteWriter = bw.put_u64(enc.put_view64(w10, [44, 34, 115, 121, 110, 99, 95, 98, 97, 114, 114, 105, 101, 114, 115, 34, 58]), r.sync_barriers);
+    let w12: bw.ByteWriter = enc.put_hex16(enc.put_view64(w11, [44, 34, 102, 105, 110, 103, 101, 114, 112, 114, 105, 110, 116, 34, 58, 34]), r.fingerprint);
+    let w13: bw.ByteWriter = enc.put_view64(enc.put_view64(w12, [34, 44, 34, 105, 110, 100, 101, 120, 95, 104, 97, 115, 104, 34, 58, 34]), hview);
+    return bw.finish(enc.put_view64(w13, [34, 125, 10]));
+}
+
+fn format_query_json(q: eng.QueryMatchSet) -> (result: [byte; up_to 1024]) {
+    let w0: bw.ByteWriter = enc.put_view64(bw.open(), [123, 34, 111, 107, 34, 58, 116, 114, 117, 101]);
+    let w1: bw.ByteWriter = bw.put_u64(enc.put_view64(w0, [44, 34, 103, 101, 110, 101, 114, 97, 116, 105, 111, 110, 34, 58]), q.generation);
+    let w2: bw.ByteWriter = enc.put_hex16(enc.put_view64(w1, [44, 34, 102, 105, 110, 103, 101, 114, 112, 114, 105, 110, 116, 34, 58, 34]), q.fingerprint);
+    let w3: bw.ByteWriter = bw.put_u64(enc.put_view64(w2, [34, 44, 34, 116, 111, 116, 97, 108, 34, 58]), q.match_count);
+    let w4: bw.ByteWriter = bw.append(enc.put_view64(w3, [44, 34, 114, 101, 99, 111, 114, 100, 115, 34, 58]), q.json_payload);
+    return bw.finish(enc.put_view64(w4, [125, 10]));
+}
+
+fn format_check_json(c: eng.CheckReport) -> (result: [byte; up_to 1024]) {
+    let w0: bw.ByteWriter = enc.put_view64(bw.open(), [123, 34, 111, 107, 34, 58]);
+    let w1: bw.ByteWriter = select(c.ok, enc.put_view64(w0, [116, 114, 117, 101]), enc.put_view64(w0, [102, 97, 108, 115, 101]));
+    let w2: bw.ByteWriter = bw.put_u64(enc.put_view64(w1, [44, 34, 103, 101, 110, 101, 114, 97, 116, 105, 111, 110, 34, 58]), c.generation);
+    let w3: bw.ByteWriter = bw.put_u64(enc.put_view64(w2, [44, 34, 102, 105, 108, 101, 115, 34, 58]), c.doc_count);
+    let w4: bw.ByteWriter = bw.put_u64(enc.put_view64(w3, [44, 34, 115, 121, 109, 98, 111, 108, 115, 34, 58]), c.sym_count);
+    let w5: bw.ByteWriter = bw.put_u64(enc.put_view64(w4, [44, 34, 111, 114, 112, 104, 97, 110, 95, 116, 109, 112, 115, 34, 58]), c.orphan_tmps);
+    let w6: bw.ByteWriter = bw.put_u64(enc.put_view64(w5, [44, 34, 101, 114, 114, 111, 114, 95, 99, 111, 100, 101, 34, 58]), c.error_code);
+    return bw.finish(enc.put_view64(w6, [125, 10]));
+}
+
+fn format_reclaim_json(r: eng.ReclaimReport) -> (result: [byte; up_to 1024]) {
+    let w0: bw.ByteWriter = enc.put_view64(bw.open(), [123, 34, 111, 107, 34, 58, 116, 114, 117, 101]);
+    let w1: bw.ByteWriter = bw.put_u64(enc.put_view64(w0, [44, 34, 104, 101, 97, 100, 95, 103, 101, 110, 34, 58]), r.head_gen);
+    let w2: bw.ByteWriter = bw.put_u64(enc.put_view64(w1, [44, 34, 100, 101, 108, 101, 116, 101, 100, 95, 103, 101, 110, 115, 34, 58]), r.deleted_gens);
+    let w3: bw.ByteWriter = bw.put_u64(enc.put_view64(w2, [44, 34, 112, 114, 101, 115, 101, 114, 118, 101, 100, 95, 112, 105, 110, 110, 101, 100, 34, 58]), r.preserved_pinned);
+    let w4: bw.ByteWriter = bw.put_u64(enc.put_view64(w3, [44, 34, 100, 101, 108, 101, 116, 101, 100, 95, 116, 109, 112, 115, 34, 58]), r.deleted_tmps);
+    return bw.finish(enc.put_view64(w4, [125, 10]));
+}
+
+fn out_error() -> (result: [byte; up_to 1024]) {
+    return [
+        123, 34, 111, 107, 34, 58, 102, 97, 108, 115, 101, 44,
+        34, 101, 114, 114, 111, 114, 34, 58, 34, 105, 110, 118, 97, 108, 105, 100,
+        95, 99, 111, 109, 109, 97, 110, 100, 95, 111, 114, 95, 115, 116, 97, 116, 101, 34, 125, 10
+    ];
+}
+
+fn out_pin_ok() -> (result: [byte; up_to 1024]) {
+    return [123, 34, 111, 107, 34, 58, 116, 114, 117, 101, 125, 10];
+}
+
+fn get_arg1(ctx: app.ApplicationContext) -> (result: [byte; up_to 1024]) {
+    if ctx.argv_count < 2 {
+        return [];
+    }
+    return ctx.argv[1];
+}
+
+fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    if ctx.argv_count == 0 {
+        return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 2 };
+    }
+    let cmd: [byte; up_to 1024] = ctx.argv[0];
+    let has_arg1: bool = ctx.argv_count >= 2;
+    let arg1: [byte; up_to 1024] = get_arg1(ctx);
+
+    if exact_cmd(cmd, [98, 117, 105, 108, 100]) {
+        let r: eng.BuildReceipt = eng.build_or_update(false, false);
+        return app.ApplicationExit {
+            stdout: format_build_json(r), stderr: [], exit_code: select(r.ok, 0, 1)
+        };
+    }
+    if exact_cmd(cmd, [98, 117, 105, 108, 100, 45, 105, 110, 99]) {
+        let r: eng.BuildReceipt = eng.build_or_update(true, false);
+        return app.ApplicationExit {
+            stdout: format_build_json(r), stderr: [], exit_code: select(r.ok, 0, 1)
+        };
+    }
+    if exact_cmd(cmd, [119, 97, 116, 99, 104, 45, 115, 116, 101, 112]) {
+        let r: eng.BuildReceipt = eng.build_or_update(true, true);
+        return app.ApplicationExit {
+            stdout: format_build_json(r), stderr: [], exit_code: select(r.ok, 0, 1)
+        };
+    }
+    if exact_cmd(cmd, [113, 117, 101, 114, 121, 45, 97, 108, 108]) {
+        let q: eng.QueryMatchSet = eng.query_persisted(0, []);
+        if !q.ok {
+            return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 1 };
+        }
+        return app.success(format_query_json(q));
+    }
+    if exact_cmd(cmd, [113, 117, 101, 114, 121, 45, 112, 97, 116, 104]) && has_arg1 {
+        let q: eng.QueryMatchSet = eng.query_persisted(1, arg1);
+        if !q.ok {
+            return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 1 };
+        }
+        return app.success(format_query_json(q));
+    }
+    if exact_cmd(cmd, [113, 117, 101, 114, 121, 45, 107, 105, 110, 100]) && has_arg1 {
+        let q: eng.QueryMatchSet = eng.query_persisted(2, arg1);
+        if !q.ok {
+            return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 1 };
+        }
+        return app.success(format_query_json(q));
+    }
+    if exact_cmd(cmd, [113, 117, 101, 114, 121, 45, 115, 121, 109, 98, 111, 108]) && has_arg1 {
+        let q: eng.QueryMatchSet = eng.query_persisted(3, arg1);
+        if !q.ok {
+            return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 1 };
+        }
+        return app.success(format_query_json(q));
+    }
+    if exact_cmd(cmd, [99, 104, 101, 99, 107]) {
+        let c: eng.CheckReport = eng.check_store();
+        return app.ApplicationExit {
+            stdout: format_check_json(c), stderr: [], exit_code: select(c.ok, 0, 1)
+        };
+    }
+    if exact_cmd(cmd, [112, 105, 110]) && has_arg1 {
+        let g: u64 = enc.parse_u64_arg(arg1);
+        if g >= 999999 {
+            return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 2 };
+        }
+        let ok: bool = eng.pin_generation(g);
+        return app.ApplicationExit {
+            stdout: select(ok, out_pin_ok(), out_error()), stderr: [], exit_code: select(ok, 0, 1)
+        };
+    }
+    if exact_cmd(cmd, [117, 110, 112, 105, 110]) && has_arg1 {
+        let g: u64 = enc.parse_u64_arg(arg1);
+        if g >= 999999 {
+            return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 2 };
+        }
+        let ok: bool = eng.unpin_generation(g);
+        return app.ApplicationExit {
+            stdout: select(ok, out_pin_ok(), out_error()), stderr: [], exit_code: select(ok, 0, 1)
+        };
+    }
+    if exact_cmd(cmd, [114, 101, 99, 108, 97, 105, 109]) {
+        let r: eng.ReclaimReport = eng.reclaim_or_compact(false);
+        return app.ApplicationExit {
+            stdout: select(r.ok, format_reclaim_json(r), out_error()),
+            stderr: [], exit_code: select(r.ok, 0, 1)
+        };
+    }
+    if exact_cmd(cmd, [99, 111, 109, 112, 97, 99, 116]) {
+        let r: eng.ReclaimReport = eng.reclaim_or_compact(true);
+        return app.ApplicationExit {
+            stdout: select(r.ok, format_reclaim_json(r), out_error()),
+            stderr: [], exit_code: select(r.ok, 0, 1)
+        };
+    }
+
+    return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 2 };
+}

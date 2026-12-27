@@ -1,0 +1,13 @@
+{
+  "schema_version": "mncs.native-application/1",
+  "application_identity": "mncs-index.native-cli",
+  "source": "../programs/mncs_index_cli.mncs",
+  "module": "mncs.index.native.cli.v1",
+  "entry_function": "main",
+  "profile": "0.19",
+  "libraries": [],
+  "environment_keys": [],
+  "required_capabilities": [
+    "fs_root"
+  ]
+}

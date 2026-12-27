@@ -1,0 +1,64 @@
+{
+  "schema_version": "mncs.index.native-convergence-evidence/1",
+  "generation": "gen-10",
+  "date": "2026-12-27",
+  "repository": "mncs-index",
+  "baseline_commit": "d778f57",
+  "baseline_pytest": {
+    "collected": 341,
+    "passed": 339,
+    "failed": 1,
+    "skipped": 1,
+    "duration_seconds": 92.0,
+    "failure_note": "tests/test_distributed.py::test_hermetic_fabric_partition_execution_matches_local_canonical failed with ModuleNotFoundError: No module named 'mncs_fabric.api' in default Python environment"
+  },
+  "native_implementation": {
+    "app_descriptor": "apps/mncs-index-native.json",
+    "cli_source": "programs/mncs_index_cli.mncs",
+    "engine_source": "src/native/engine.mncs",
+    "encoding_source": "src/native/encoding.mncs",
+    "reused_kernels": [
+      "src/digest.mncs",
+      "src/kind.mncs",
+      "src/extract.mncs",
+      "src/order.mncs",
+      "src/partition.mncs",
+      "src/store_feed.mncs"
+    ],
+    "native_test_suites": [
+      "tests/native/index_engine_tests.mncs"
+    ],
+    "native_tests_passed": 2,
+    "native_tests_total": 2,
+    "over_32b_symbol_extraction_preserved": true
+  },
+  "live_anti_stub_verification": {
+    "distinct_corpora_distinct_hashes": true,
+    "cold_process_restart_query": true,
+    "distinct_filter_queries": true,
+    "unseen_over_32b_symbol_add_query_delete": true,
+    "incremental_equals_clean_rebuild_fingerprint": true,
+    "watch_noop_and_mutation_publish": true,
+    "pin_preserved_under_compact_and_orphan_tmp_cleaned": true,
+    "corruption_detected_by_check_error_code_5": true,
+    "empty_store_refused_exit_1": true,
+    "controlled_fail_rejected_verdict_fail": true,
+    "zero_tests_rejected_verdict_unknown": true,
+    "differential_kind1_query_matches_python_runner": true
+  },
+  "benchmark_8_file_unseen_corpus": {
+    "python_4_workers_build_ms": 1124,
+    "python_query_ms": 90,
+    "native_cold_run_app_build_ms": 7078,
+    "native_cold_run_app_query_ms": 1505,
+    "note": "Native latency includes full mncs-gen10 interpreter elaboration per cold process; standalone ELF compilation awaits HostCall lowering in mncs-compiler."
+  },
+  "retained_blockers_preventing_full_host_retirement": [
+    "PRESS-001: OS multithreading / parallel worker pools",
+    "PRESS-002: Blocking MPMC channels / mutexes",
+    "PRESS-003: Recursive subdirectory traversal beyond flat --grant-fs root",
+    "PRESS-013: Cross-process flock / CAS publication lock",
+    "PRESS-017: Cross-process PID-liveness pin reaping",
+    "Fabric controller service currently STOPPED; collamore02-windows unavailable"
+  ]
+}
