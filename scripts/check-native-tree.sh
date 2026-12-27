@@ -27,7 +27,7 @@ publish() (
 read_view() (exec 9<"$view"; flock -s 9; app "$@")
 write_view() (exec 9<"$view"; flock -x 9; app "$@")
 if [[ -d "$tree" ]]; then
-    bash scripts/build-leased-tree.sh "$tree" "$stdlib" "$t/lib" "$t/leased"
+    bash scripts/build-leased-tree.sh "$tree" "$stdlib" "$t/lib" "$t/leased" "${@:4:1}"
     publish() { "$t/leased" "$view" "$t/input" "$workers" "$@"; }
     read_view() { publish "$@"; }
     write_view() { publish "$@"; }
@@ -45,6 +45,15 @@ cmp "$t/build" "$t/serial"
 cmp "$t/one/.idx-gen-0000.dat" "$t/many/.idx-gen-0000.dat"
 view=$t/many
 workers=4
+if [[ -x "$t/leased.worker" ]]; then
+    cp "$view/.idx-head.dat" "$t/before"
+    mv "$t/leased.worker" "$t/good"
+    cp /usr/bin/false "$t/leased.worker"
+    if publish build-inc tree 0; then exit 1; else test "$?" = 7; fi
+    cmp "$t/before" "$view/.idx-head.dat"
+    test ! -e "$view/.idx-gen-0001.dat"
+    mv "$t/good" "$t/leased.worker"
+fi
 read_view query-path a/same.mncs | jq -e '.records==["a/same.mncs"]'
 read_view query-symbol beta | jq -e '.total==1'
 write_view pin 0 | jq -e .ok

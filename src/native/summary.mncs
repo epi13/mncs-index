@@ -1,0 +1,28 @@
+mncs 0.19;
+
+module mncs.index.native.summary.v1;
+
+use mncs.std.byte_writer.v1 as bw;
+use mncs.std.hex.v1 as hex;
+use mncs.index.native.encoding.v1 as enc;
+use mncs.index.native.engine.v1 as eng;
+
+fn format_build_json(r: eng.BuildReceipt) -> (result: [byte; up_to 1024]) {
+    let h64: [byte; 64] = hex.encode_digest_64(r.index_hash);
+    let hview: [byte; up_to 64] = enc.fixed64_to_view(h64);
+    let w0: bw.ByteWriter = enc.put_view64(bw.open(), [123, 34, 111, 107, 34, 58]);
+    let w1: bw.ByteWriter = select(r.ok, enc.put_view64(w0, [116, 114, 117, 101]), enc.put_view64(w0, [102, 97, 108, 115, 101]));
+    let w2: bw.ByteWriter = bw.put_u64(enc.put_view64(w1, [44, 34, 103, 101, 110, 101, 114, 97, 116, 105, 111, 110, 34, 58]), r.generation);
+    let w3: bw.ByteWriter = bw.put_u64(enc.put_view64(w2, [44, 34, 102, 105, 108, 101, 115, 34, 58]), r.doc_count);
+    let w4: bw.ByteWriter = bw.put_u64(enc.put_view64(w3, [44, 34, 115, 121, 109, 98, 111, 108, 115, 34, 58]), r.sym_count);
+    let w5: bw.ByteWriter = bw.put_u64(enc.put_view64(w4, [44, 34, 114, 101, 117, 115, 101, 100, 34, 58]), r.reused_count);
+    let w6: bw.ByteWriter = bw.put_u64(enc.put_view64(w5, [44, 34, 97, 100, 100, 101, 100, 34, 58]), r.added_count);
+    let w7: bw.ByteWriter = bw.put_u64(enc.put_view64(w6, [44, 34, 109, 111, 100, 105, 102, 105, 101, 100, 34, 58]), r.modified_count);
+    let w8: bw.ByteWriter = bw.put_u64(enc.put_view64(w7, [44, 34, 114, 101, 109, 111, 118, 101, 100, 34, 58]), r.removed_count);
+    let w9: bw.ByteWriter = enc.put_view64(w8, [44, 34, 99, 104, 97, 110, 103, 101, 100, 34, 58]);
+    let w10: bw.ByteWriter = select(r.changed, enc.put_view64(w9, [116, 114, 117, 101]), enc.put_view64(w9, [102, 97, 108, 115, 101]));
+    let w11: bw.ByteWriter = bw.put_u64(enc.put_view64(w10, [44, 34, 115, 121, 110, 99, 95, 98, 97, 114, 114, 105, 101, 114, 115, 34, 58]), r.sync_barriers);
+    let w12: bw.ByteWriter = enc.put_hex16(enc.put_view64(w11, [44, 34, 102, 105, 110, 103, 101, 114, 112, 114, 105, 110, 116, 34, 58, 34]), r.fingerprint);
+    let w13: bw.ByteWriter = enc.put_view64(enc.put_view64(w12, [34, 44, 34, 105, 110, 100, 101, 120, 95, 104, 97, 115, 104, 34, 58, 34]), hview);
+    return bw.finish(enc.put_view64(w13, [34, 125, 10]));
+}

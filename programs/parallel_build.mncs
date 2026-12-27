@@ -1,0 +1,130 @@
+mncs 0.19;
+module mncs.index.parallel_build.v1;
+use mncs.std.application.v1 as app;
+use mncs.std.process.v1 as proc;
+use mncs.vm.process_session.v1 as session;
+use mncs.index.digest as digest;
+use mncs.index.native.engine.v1 as eng;
+use mncs.index.native.encoding.v1 as enc;
+use mncs.index.native.summary.v1 as summary;
+
+record Batch { pending: u64, folds: eng.Folds, ok: bool }
+
+fn read_doc(index: u64, size: u64) -> (result: [byte; up_to 1024])
+    capability fs_root
+    effect fs_read authorized_by fs_root
+{
+    iterate i up_to 16 carrying buf: [byte;1024] = [0;1024] {
+        let pos: u64 = i*64;
+        if pos >= size { return buf[0..size]; }
+        let n: u64 = select(size-pos < 64,size-pos,64);
+        let data: [byte; up_to 64] = fs_read_bytes_at(index,pos,n);
+        if data.len != n { return []; }
+        next buf = copy_span(buf,pos,data,0,n);
+    }
+    return buf[0..size];
+}
+
+fn accepted(o: proc.ProcessObservation, size: u64) -> (result: bool) {
+    if !o.success || o.stdout.len != 32 || o.stderr.len != 0 || o.stdout_truncated ||
+        o.stderr_truncated || o.output_exhausted || o.deadline_exceeded { return false; }
+    let blank: [byte;64] = [0;64];
+    let row: [byte;64] = copy_span(blank,0,o.stdout,0,32);
+    return enc.get_u64_be(row,0) == size && enc.get_u64_be(row,16) <= size && enc.get_u64_be(row,24) <= size;
+}
+
+fn unpack(o: proc.ProcessObservation) -> (result: digest.WinDigest) {
+    let blank: [byte;64] = [0;64];
+    let row: [byte;64] = copy_span(blank,0,o.stdout,0,32);
+    return digest.WinDigest { state: enc.get_u64_be(row,8), words: enc.get_u64_be(row,16),
+        lines: enc.get_u64_be(row,24), open: false };
+}
+
+// One two-document batch in flight. No publication occurs until every
+// admitted batch is complete and both children in each batch are reaped.
+fn scan(program: [byte; up_to 1024], cwd: [byte; up_to 1024]) -> (result: Batch)
+    capability fs_root
+    capability process_capability
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect process_run authorized_by process_capability
+{
+    let count: u64 = fs_list_count();
+    let empty: Batch = Batch { pending: 64, folds: eng.empty_folds(), ok: true };
+    let bad: Batch = Batch { ..empty, ok: false };
+    if count > 64 { return bad; }
+    iterate i up_to 64 carrying s: Batch = empty {
+        if i >= count { return s; }
+        let item: Batch = step(i,s,program,cwd);
+        if !item.ok { return bad; }
+        next s = item;
+    }
+    return s;
+}
+
+fn step(i: u64, s: Batch, program: [byte; up_to 1024], cwd: [byte; up_to 1024]) -> (result: Batch)
+    capability fs_root
+    capability process_capability
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect process_run authorized_by process_capability
+{
+    let bad: Batch = Batch { ..s, ok: false };
+    let name: [byte; up_to 64] = fs_entry_name_at(i);
+    let doc: bool = fs_entry_kind_at(i) == 0 && !enc.starts_with_idx_prefix(name);
+    let n: u64 = eng.safe_entry_size(doc,i);
+    let eligible: bool = doc && n <= 1024;
+    if eligible && s.pending < 64 {
+        let j: u64 = s.pending;
+        let m: u64 = fs_entry_size_at(j);
+        if m > 1024 { return bad; }
+        let left: [byte; up_to 1024] = read_doc(j,m);
+        let right: [byte; up_to 1024] = read_doc(i,n);
+        if left.len != m || right.len != n { return bad; }
+        let req: proc.ProcessRequest = proc.ProcessRequest {
+            program: program, argv: [], argv_count: 0, current_dir: cwd,
+            environment: [], environment_count: 0,
+            resources: proc.ProcessResourceEnvelope { memory_high_bytes: 0, memory_max_bytes: 0,
+                swap_max_bytes: 0, has_swap_max: false, process_max: 0 },
+            stdin: left, stdin_chunks: [], stdin_chunk_count: 0,
+            stdout_limit: 64, stderr_limit: 256, deadline_ms: 30000 };
+        let pair: session.Pair = session.supervise_pair(req,proc.ProcessRequest { ..req, stdin: right },false);
+        if !pair.complete || !pair.cleaned || !accepted(pair.first,m) || !accepted(pair.second,n) { return bad; }
+        let updated: eng.Folds = eng.Folds {
+            ready: replace(replace(s.folds.ready,j,true),i,true),
+            values: replace(replace(s.folds.values,j,unpack(pair.first)),i,unpack(pair.second)) };
+        return Batch { pending: 64, ok: true, folds: updated };
+    }
+    return Batch { ..s, pending: select(eligible,i,s.pending) };
+}
+
+fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
+    capability fs_root
+    capability process_capability
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+    effect process_run authorized_by process_capability
+{
+    if ctx.argv_count < 3 || ctx.argv_count > 4 { return app.failure([65],2); }
+    let cmd: [byte; up_to 1024] = ctx.argv[1];
+    let inc: bool = cmd == [98,117,105,108,100,45,105,110,99];
+    let watch: bool = cmd == [119,97,116,99,104,45,115,116,101,112];
+    if ctx.argv[2] != [116,114,101,101] || (!inc && !watch && cmd != [98,117,105,108,100]) {
+        return app.failure([65],2);
+    }
+    let head: eng.HeadInfo = eng.read_head();
+    if !eng.admit_view(true,head) { return app.failure([72],1); }
+    if head.valid {
+        let verified: eng.CheckReport = eng.check_store();
+        if !verified.ok { return app.failure([73],1); }
+    }
+    if ctx.argv_count == 4 {
+        let expected: u64 = enc.parse_u64_arg(ctx.argv[3]);
+        if !head.valid || expected != head.gen { return app.failure([83],3); }
+    }
+    let batch: Batch = scan(ctx.argv[0],ctx.current_dir);
+    if !batch.ok { return app.failure([87],7); }
+    let r: eng.BuildReceipt = eng.publish_view(inc || watch,watch,true,batch.folds);
+    return app.ApplicationExit { stdout: summary.format_build_json(r), stderr: [], exit_code: select(r.ok,0,1) };
+}

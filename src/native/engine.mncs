@@ -586,7 +586,32 @@ fn logical_name(raw: [byte; up_to 64], tree: bool) -> (result: [byte; up_to 64])
     return buf[1..raw.len];
 }
 
+// Indexed only inside one stable, exclusively leased scan.
+record Folds { ready: [bool;64], values: [idigest.WinDigest;64] }
+
+fn empty_folds() -> (result: Folds) {
+    let zero: idigest.WinDigest = idigest.WinDigest { state: 0, words: 0, lines: 0, open: false };
+    return Folds { ready: [false;64], values: [zero;64] };
+}
+
+fn fold_or_read(folds: Folds, live: bool, index: u64, size: u64) -> (result: idigest.WinDigest)
+    capability fs_root
+    effect fs_read authorized_by fs_root
+{
+    if live && folds.ready[index] { return folds.values[index]; }
+    return safe_fold_file(live,index,size);
+}
+
 fn build_view(incremental: bool, watch_only_if_changed: bool, tree: bool) -> (result: BuildReceipt)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    return publish_view(incremental,watch_only_if_changed,tree,empty_folds());
+}
+
+fn publish_view(incremental: bool, watch_only_if_changed: bool, tree: bool, folds: Folds) -> (result: BuildReceipt)
     capability fs_root
     effect fs_list authorized_by fs_root
     effect fs_read authorized_by fs_root
@@ -612,7 +637,7 @@ fn build_view(incremental: bool, watch_only_if_changed: bool, tree: bool) -> (re
         let fsize: u64 = safe_entry_size(is_corpus_file, i);
         let ext: [byte; up_to 8] = select(is_corpus_file, enc.extract_extension(fname), []);
         let fkind: u64 = select(is_corpus_file, ikind.classify_kind(ext, ext.len), 0);
-        let wd: idigest.WinDigest = safe_fold_file(is_corpus_file, i, fsize);
+        let wd: idigest.WinDigest = fold_or_read(folds,is_corpus_file,i,fsize);
         let doc: DocEntry = select(
             is_corpus_file,
             DocEntry {
