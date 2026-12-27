@@ -1,0 +1,11 @@
+{
+  "schema_version": "mncs.native-application/1",
+  "application_identity": "mncs-index.digest-worker",
+  "source": "../programs/digest_worker.mncs",
+  "module": "mncs.index.digest_worker.v1",
+  "entry_function": "main",
+  "profile": "0.19",
+  "libraries": [],
+  "environment_keys": [],
+  "required_capabilities": []
+}

@@ -1,0 +1,31 @@
+mncs 0.19;
+module mncs.index.digest_worker.v1;
+use mncs.std.application.v1 as app;
+use mncs.index.digest as digest;
+use mncs.index.native.encoding.v1 as enc;
+
+// One independent document per worker. Carry token state across windows.
+fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit) {
+    let data: [byte; up_to 1024] = ctx.stdin;
+    let initial: digest.WinDigest = digest.WinDigest {
+        state: digest.empty_digest(), words: 0, lines: 0, open: false };
+    iterate i up_to 16 carrying state: digest.WinDigest = initial {
+        let pos: u64 = i*64;
+        if pos >= data.len { return app.success(frame(state,data.len)); }
+        let n: u64 = select(data.len-pos < 64,data.len-pos,64);
+        let zero: [byte;64] = [0;64];
+        let window: [byte;64] = copy_span(zero,0,data,pos,n);
+        let part: digest.WinDigest = digest.leaf_window(state.state,window,n,state.open);
+        next state = digest.WinDigest { ..part, words: state.words+part.words, lines: state.lines+part.lines };
+    }
+    return app.success(frame(state,data.len));
+}
+
+fn frame(state: digest.WinDigest, n: u64) -> (result: [byte; up_to 32]) {
+    let a: [byte;64] = enc.put_u64_be([0;64],0,n);
+    let b: [byte;64] = enc.put_u64_be(a,8,state.state);
+    let c: [byte;64] = enc.put_u64_be(b,16,state.words);
+    let d: [byte;64] = enc.put_u64_be(c,24,state.lines);
+    let blank: [byte;32] = [0;32];
+    return copy_span(blank,0,d,0,32);
+}

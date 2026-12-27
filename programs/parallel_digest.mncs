@@ -1,0 +1,49 @@
+mncs 0.19;
+module mncs.index.parallel_digest.v1;
+use mncs.std.process.v1 as proc;
+use mncs.vm.stream_pair.v1 as pair;
+use mncs.vm.process_stream.v1 as stream;
+use mncs.index.digest as digest;
+use mncs.index.native.encoding.v1 as enc;
+
+record Document { size: u64, state: u64, words: u64, lines: u64 }
+record Result { status: u64, cleaned: bool, left: Document, right: Document, combined: u64 }
+
+fn valid(c: stream.Capture) -> (result: bool) {
+    return c.error == 0 && !c.signalled && c.code == 0 && c.rounds > 0 &&
+        !c.stdout_truncated && !c.stderr_truncated && c.stderr.len == 0 && c.stdout.len == 32;
+}
+
+fn unpack(c: stream.Capture) -> (result: Document) {
+    let blank: [byte;64] = [0;64];
+    let buf: [byte;64] = copy_span(blank,0,c.stdout,0,32);
+    return Document { size: enc.get_u64_be(buf,0), state: enc.get_u64_be(buf,8),
+        words: enc.get_u64_be(buf,16), lines: enc.get_u64_be(buf,24) };
+}
+
+fn compute(program: [byte; up_to 1024], cwd: [byte; up_to 1024],
+           left: [byte; up_to 1024], right: [byte; up_to 1024]) -> (result: Result)
+    capability process_capability
+    capability fs_root
+    effect process_run authorized_by process_capability
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let req: proc.ProcessRequest = proc.ProcessRequest {
+        program: program, argv: [], argv_count: 0, current_dir: cwd,
+        environment: [], environment_count: 0,
+        resources: proc.ProcessResourceEnvelope { memory_high_bytes: 0, memory_max_bytes: 0,
+            swap_max_bytes: 0, has_swap_max: false, process_max: 0 },
+        stdin: left, stdin_chunks: [], stdin_chunk_count: 0,
+        stdout_limit: 4, stderr_limit: 1024, deadline_ms: 30000 };
+    let p: pair.Pair = pair.run(req,proc.ProcessRequest { ..req, stdin: right },false);
+    let zero: Document = Document { size: 0, state: 0, words: 0, lines: 0 };
+    let refused: Result = Result { status: select(p.error == 0,11,p.error), cleaned: p.cleaned,
+        left: zero, right: zero, combined: 0 };
+    if p.error != 0 || !p.cleaned || !valid(p.left) || !valid(p.right) { return refused; }
+    let a: Document = unpack(p.left);
+    let b: Document = unpack(p.right);
+    if a.size != left.len || b.size != right.len { return refused; }
+    return Result { status: 0, cleaned: true, left: a, right: b, combined: digest.combine(a.state,b.state) };
+}

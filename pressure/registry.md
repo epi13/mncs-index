@@ -933,3 +933,13 @@ builds at equal generation. A separate Fabric Windows verifier checked two
 recursive paths and per-file digests from a Linux frame on collamore02-windows
 (job mncs-control:4b5b269a746968d86635). This covered frame interoperability
 only. The native Index application ran on Linux.
+
+## Gen-10 paired workers and leases (2026-12-27)
+
+[Parallel digest qualification](../docs/PARALLEL-DIGEST.md) exercises two
+concurrent MNCS applications with bounded streams, cancellation and ordered
+reduction for PRESS-001/002. The [leased launcher](../docs/NATIVE-TREE.md)
+acquires shared or exclusive directory leases before refresh and keeps
+them through native execution for PRESS-013/017. The recursive profile
+remains bounded. Open work includes a general task pool, automatic use by
+the full builder and direct language-level lease effects.
