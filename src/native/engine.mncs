@@ -540,7 +540,8 @@ record ScanAccum {
     syms: SymTable,
     reused: u64,
     added: u64,
-    modified: u64
+    modified: u64,
+    overflow: bool
 }
 
 fn compute_fingerprint(docs: DocTable) -> (result: u64) {
@@ -598,7 +599,10 @@ fn fold_or_read(folds: Folds, live: bool, index: u64, size: u64) -> (result: idi
     capability fs_root
     effect fs_read authorized_by fs_root
 {
-    if live && folds.ready[index] { return folds.values[index]; }
+    if live && index < 64 {
+        let safe_i: u64 = select(index < 64, index, 0);
+        if folds.ready[safe_i] { return folds.values[safe_i]; }
+    }
     return safe_fold_file(live,index,size);
 }
 
@@ -609,6 +613,76 @@ fn build_view(incremental: bool, watch_only_if_changed: bool, tree: bool) -> (re
     effect fs_write authorized_by fs_root
 {
     return publish_view(incremental,watch_only_if_changed,tree,empty_folds());
+}
+
+fn scan_one_entry(
+    acc: ScanAccum,
+    i: u64,
+    scan_lim: u64,
+    tree: bool,
+    use_prev: bool,
+    prev_docs: DocTable,
+    folds: Folds
+) -> (result: ScanAccum)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+{
+    if i >= scan_lim {
+        return acc;
+    }
+    let kind_fs: u64 = safe_entry_kind(true, i);
+    if kind_fs != 0 {
+        return acc;
+    }
+    let physical: [byte; up_to 64] = safe_entry_name(true, i);
+    if enc.starts_with_idx_prefix(physical) {
+        return acc;
+    }
+    if acc.docs.count >= 64 {
+        return ScanAccum {
+            docs: acc.docs,
+            syms: acc.syms,
+            reused: acc.reused,
+            added: acc.added,
+            modified: acc.modified,
+            overflow: true
+        };
+    }
+    let fname: [byte; up_to 64] = logical_name(physical, tree);
+    let fsize: u64 = safe_entry_size(true, i);
+    let ext: [byte; up_to 8] = enc.extract_extension(fname);
+    let fkind: u64 = ikind.classify_kind(ext, ext.len);
+    let wd: idigest.WinDigest = fold_or_read(folds, true, i, fsize);
+    let doc: DocEntry = DocEntry {
+        kind: fkind,
+        name_len: select(fname.len <= 32, fname.len, 32),
+        name: copy_name_to_32(fname),
+        digest: wd.state,
+        size: fsize,
+        words: wd.words,
+        lines: wd.lines
+    };
+    let prev_pos: u64 = select(use_prev, find_prev_doc(prev_docs, fname), 1024);
+    let prev_present: bool = prev_pos < 64;
+    let safe_prev: u64 = select(prev_present, prev_pos, 0);
+    let prev_dig: u64 = select(prev_present, prev_docs.items[safe_prev].digest, 0);
+    let chg: u64 = select(
+        use_prev,
+        iorder.classify_change(prev_present, prev_dig, true, doc.digest),
+        1
+    );
+    let next_syms: SymTable = safe_scan_mncs_symbols(
+        fkind == 1, i, fsize, doc.digest, acc.syms
+    );
+    return ScanAccum {
+        docs: insert_doc_sorted(acc.docs, doc),
+        syms: next_syms,
+        reused: acc.reused +% select(use_prev && chg == 0, 1, 0),
+        added: acc.added +% select(chg == 1, 1, 0),
+        modified: acc.modified +% select(chg == 3, 1, 0),
+        overflow: acc.overflow
+    };
 }
 
 fn publish_view(incremental: bool, watch_only_if_changed: bool, tree: bool, folds: Folds) -> (result: BuildReceipt)
@@ -623,59 +697,32 @@ fn publish_view(incremental: bool, watch_only_if_changed: bool, tree: bool, fold
     let next_gen: u64 = select(head.valid, head.gen +% 1, 0);
 
     let total_entries: u64 = fs_list_count();
-    let scan_lim: u64 = select(total_entries <= 64, total_entries, 64);
+    let scan_overflow: bool = total_entries > 1024;
+    let scan_lim: u64 = select(total_entries <= 1024, total_entries, 1024);
 
     let init_acc: ScanAccum = ScanAccum {
-        docs: empty_doc_table(), syms: empty_sym_table(), reused: 0, added: 0, modified: 0
+        docs: empty_doc_table(), syms: empty_sym_table(), reused: 0, added: 0, modified: 0, overflow: false
     };
-    iterate i up_to 64 carrying acc: ScanAccum = init_acc {
-        let live: bool = i < scan_lim;
-        let kind_fs: u64 = safe_entry_kind(live, i);
-        let physical: [byte; up_to 64] = safe_entry_name(live, i);
-        let fname: [byte; up_to 64] = logical_name(physical, tree);
-        let is_corpus_file: bool = live && kind_fs == 0 && !enc.starts_with_idx_prefix(physical);
-        let fsize: u64 = safe_entry_size(is_corpus_file, i);
-        let ext: [byte; up_to 8] = select(is_corpus_file, enc.extract_extension(fname), []);
-        let fkind: u64 = select(is_corpus_file, ikind.classify_kind(ext, ext.len), 0);
-        let wd: idigest.WinDigest = fold_or_read(folds,is_corpus_file,i,fsize);
-        let doc: DocEntry = select(
-            is_corpus_file,
-            DocEntry {
-                kind: fkind,
-                name_len: select(fname.len <= 32, fname.len, 32),
-                name: copy_name_to_32(fname),
-                digest: wd.state,
-                size: fsize,
-                words: wd.words,
-                lines: wd.lines
-            },
-            empty_doc()
-        );
+    iterate i up_to 1024 carrying acc: ScanAccum = init_acc {
+        next acc = scan_one_entry(acc, i, scan_lim, tree, use_prev, prev_docs, folds);
+    }
 
-        let prev_pos: u64 = select(is_corpus_file && use_prev, find_prev_doc(prev_docs, fname), 1024);
-        let prev_present: bool = prev_pos < 64;
-        let safe_prev: u64 = select(prev_present, prev_pos, 0);
-        let prev_dig: u64 = select(prev_present, prev_docs.items[safe_prev].digest, 0);
-        let chg: u64 = select(
-            is_corpus_file && use_prev,
-            iorder.classify_change(prev_present, prev_dig, true, doc.digest),
-            1
-        );
-
-        let next_syms: SymTable = safe_scan_mncs_symbols(
-            is_corpus_file && fkind == 1, i, fsize, doc.digest, acc.syms
-        );
-        next acc = select(
-            is_corpus_file,
-            ScanAccum {
-                docs: insert_doc_sorted(acc.docs, doc),
-                syms: next_syms,
-                reused: acc.reused +% select(use_prev && chg == 0, 1, 0),
-                added: acc.added +% select(chg == 1, 1, 0),
-                modified: acc.modified +% select(chg == 3, 1, 0)
-            },
-            acc
-        );
+    if scan_overflow || acc.overflow {
+        let blank_ov: [byte; 32] = [0; 32];
+        return BuildReceipt {
+            ok: false,
+            generation: head.gen,
+            doc_count: acc.docs.count,
+            sym_count: acc.syms.count,
+            reused_count: 0,
+            added_count: 0,
+            modified_count: 0,
+            removed_count: 0,
+            fingerprint: 0,
+            index_hash: blank_ov,
+            sync_barriers: 0,
+            changed: false
+        };
     }
 
     let removed_cnt: u64 = select(
