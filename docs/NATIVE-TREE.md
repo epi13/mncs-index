@@ -49,3 +49,26 @@ retained generations consume entry budget. Reclaim or compact under lock
 before exhausting it. The four-digit generation namespace ends at 9999.
 The 64-symbol and query output bounds remain. No general MNCS task pool,
 event watcher, distributed scheduler or host-runner retirement is implied.
+
+## Integrated Linux launcher
+
+With the same staged LIB and private VIEW described above, install once
+in a private directory. The compiler tree.c must support MNCS_RUNNER.
+
+```bash
+bash scripts/build-leased-tree.sh "$COMPILER" "$STDLIB" "$LIB" "$PRIVATE/index"
+"$PRIVATE/index" "$VIEW" "$SOURCE" 4 build tree
+"$PRIVATE/index" "$VIEW" "$SOURCE" 4 build-inc tree 0
+"$PRIVATE/index" "$VIEW" "$SOURCE" 4 query-all
+bash scripts/check-native-tree.sh "$COMPILER" "$STDLIB" "$PLATFORM"
+```
+
+The launcher binds the application and libraries at install time and
+acquires the lease before refreshing the input view. Queries and check
+share the directory. All other commands take an exclusive lease. Busy
+returns 75, distinct from stale generation 3. Retry busy with bounded
+backoff and preserve the expected generation. Direct run-app users must
+still follow the same advisory protocol. The native application owns the
+inherited directory descriptor until exit. No long-lived lease daemon or
+lock file is needed. Keep the installed paths stable and rebuild after
+moving a dependency.

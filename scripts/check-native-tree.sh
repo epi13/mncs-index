@@ -26,6 +26,12 @@ publish() (
 )
 read_view() (exec 9<"$view"; flock -s 9; app "$@")
 write_view() (exec 9<"$view"; flock -x 9; app "$@")
+if [[ -d "$tree" ]]; then
+    bash scripts/build-leased-tree.sh "$tree" "$stdlib" "$t/lib" "$t/leased"
+    publish() { "$t/leased" "$view" "$t/input" "$workers" "$@"; }
+    read_view() { publish "$@"; }
+    write_view() { publish "$@"; }
+fi
 printf 'module demo.a;\nfn alpha() -> (r: u64) { return 1; }\n' >"$t/input/a/same.mncs"
 printf 'module demo.b;\nfn beta() -> (r: u64) { return 2; }\n' >"$t/input/b/same.mncs"
 printf 'old\n' >"$t/input/root.txt"
@@ -47,7 +53,14 @@ write_view pin 0 | jq -e .ok
     flock -s 9
     flock -sn "$view" true
     if flock -xn "$view" true; then exit 1; fi
-    if "$tree" "$t/input" 2 9<"$view"; then exit 1; fi
+    if [[ -x "$t/leased" ]]; then
+        read_view query-all | jq -e '.total==3'
+        for cmd in build-inc reclaim pin unknown; do
+            if publish "$cmd"; then exit 1; else test "$?" = 75; fi
+        done
+    else
+        if "$tree" "$t/input" 2 9<"$view"; then exit 1; fi
+    fi
 ) 9<"$view"
 rm "$t/input/root.txt"
 echo new >"$t/input/a/new.txt"
