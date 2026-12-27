@@ -559,6 +559,26 @@ fn build_or_update(incremental: bool, watch_only_if_changed: bool) -> (result: B
     effect fs_read authorized_by fs_root
     effect fs_write authorized_by fs_root
 {
+    return build_view(incremental, watch_only_if_changed, false);
+}
+
+// The tree grant maps each path to '+' followed by its components
+// separated by ':'. Persist logical names, never the transport encoding.
+fn logical_name(raw: [byte; up_to 64], tree: bool) -> (result: [byte; up_to 64]) {
+    if !tree || raw.len < 2 { return raw; }
+    if raw[0] != 43 { return raw; }
+    iterate i over raw carrying buf: [byte;64] = [0;64] {
+        next buf = replace(buf,i,select(raw[i] == 58,47 as byte,raw[i]));
+    }
+    return buf[1..raw.len];
+}
+
+fn build_view(incremental: bool, watch_only_if_changed: bool, tree: bool) -> (result: BuildReceipt)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
     let head: HeadInfo = read_head();
     let use_prev: bool = (incremental || watch_only_if_changed) && head.valid;
     let prev_docs: DocTable = select(use_prev, load_gen_docs(head.gen), empty_doc_table());
@@ -573,8 +593,9 @@ fn build_or_update(incremental: bool, watch_only_if_changed: bool) -> (result: B
     iterate i up_to 64 carrying acc: ScanAccum = init_acc {
         let live: bool = i < scan_lim;
         let kind_fs: u64 = safe_entry_kind(live, i);
-        let fname: [byte; up_to 64] = safe_entry_name(live, i);
-        let is_corpus_file: bool = live && kind_fs == 0 && !enc.starts_with_idx_prefix(fname);
+        let physical: [byte; up_to 64] = safe_entry_name(live, i);
+        let fname: [byte; up_to 64] = logical_name(physical, tree);
+        let is_corpus_file: bool = live && kind_fs == 0 && !enc.starts_with_idx_prefix(physical);
         let fsize: u64 = safe_entry_size(is_corpus_file, i);
         let ext: [byte; up_to 8] = select(is_corpus_file, enc.extract_extension(fname), []);
         let fkind: u64 = select(is_corpus_file, ikind.classify_kind(ext, ext.len), 0);

@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Linux integration test. All business decisions run in the native application.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tree=$(realpath "$1")
+stdlib=$(realpath "$2")
+platform=$(realpath "$3")
+t=$(mktemp -d)
+trap 'rm -rf -- "$t"' EXIT
+mkdir -p "$t/lib/mncs/index/native" "$t/lib/mncs/platform" "$t/input/a" "$t/input/b"
+cp src/*.mncs "$t/lib/mncs/index/"
+cp src/native/*.mncs "$t/lib/mncs/index/native/"
+cp "$platform"/*.mncs "$t/lib/mncs/platform/"
+for d in one many; do
+    mkdir -m 700 "$t/$d" "$t/$d/.tree-view"
+done
+app() {
+    mncs-gen10 run-app apps/mncs-index-native.json --library "$t/lib" --library "$stdlib" \
+        --step-budget 40000000 --grant-fs "fs_root=$view" -- "$@"
+}
+publish() (
+    exec 9<"$view"
+    flock -x 9 || exit 1
+    "$tree" "$t/input" "$workers" || exit 1
+    app "$@"
+)
+read_view() (exec 9<"$view"; flock -s 9; app "$@")
+write_view() (exec 9<"$view"; flock -x 9; app "$@")
+printf 'module demo.a;\nfn alpha() -> (r: u64) { return 1; }\n' >"$t/input/a/same.mncs"
+printf 'module demo.b;\nfn beta() -> (r: u64) { return 2; }\n' >"$t/input/b/same.mncs"
+printf 'old\n' >"$t/input/root.txt"
+view=$t/many
+workers=4
+publish build tree | tee "$t/build" | jq -e '.files==3 and .generation==0'
+view=$t/one
+workers=1
+publish build tree >"$t/serial"
+cmp "$t/build" "$t/serial"
+cmp "$t/one/.idx-gen-0000.dat" "$t/many/.idx-gen-0000.dat"
+view=$t/many
+workers=4
+read_view query-path a/same.mncs | jq -e '.records==["a/same.mncs"]'
+read_view query-symbol beta | jq -e '.total==1'
+write_view pin 0 | jq -e .ok
+# Keep a shared lease while another process tries to replace the snapshot.
+(
+    flock -s 9
+    flock -sn "$view" true
+    if flock -xn "$view" true; then exit 1; fi
+    if "$tree" "$t/input" 2 9<"$view"; then exit 1; fi
+) 9<"$view"
+rm "$t/input/root.txt"
+echo new >"$t/input/a/new.txt"
+echo changed >>"$t/input/b/same.mncs"
+publish build-inc tree 0 | tee "$t/inc" | jq -e '.generation==1 and .added==1 and .modified==1 and .removed==1 and .reused==1'
+cp "$view/.idx-head.dat" "$t/head"
+if publish build-inc tree 0; then exit 1; else test "$?" = 3; fi
+cmp "$t/head" "$view/.idx-head.dat"
+publish watch-step tree 1 | jq -e '.changed==false and .generation==1'
+write_view reclaim | jq -e '.preserved_pinned==1'
+read_view check | jq -e .ok
+write_view unpin 0 | jq -e .ok
+write_view compact | jq -e .ok
+test ! -e "$view/.idx-gen-0000.dat"
+view=$t/one
+workers=1
+publish build tree 0 | tee "$t/clean" | jq -e '.files==3'
+cat "$t/inc" "$t/clean"
+cmp "$t/one/.idx-gen-0001.dat" "$t/many/.idx-gen-0001.dat"
+jq -es '.[0].fingerprint==.[1].fingerprint and .[0].index_hash==.[1].index_hash' "$t/inc" "$t/clean"

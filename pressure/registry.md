@@ -919,3 +919,17 @@ RFC 0026 (persistence) `NONE` (`docs/rfc-conformance.md` in mncs-language).
   diagnostics (`source-study`); the JSON request/response ABI is stable
   and documented by example. Unknown functions surface as typed
   `invalid_request` statuses, not crashes.
+
+## Gen-10 Linux tree profile (2026-12-27)
+
+[Reproduction and bounds](../docs/NATIVE-TREE.md). PRESS-001/002 now have
+a real bounded parallel read stage in the replaceable compiler grant.
+PRESS-003 has recursive snapshot refresh and polling. PRESS-013 has
+cooperative directory flock plus an expected-generation guard. PRESS-017
+has process-lifetime shared leases and explicit persistent pins. All five
+remain partial for general language effects and host-runner retirement.
+One- and three-worker generation bytes matched for clean and incremental
+builds at equal generation. A separate Fabric Windows verifier checked two
+recursive paths and per-file digests from a Linux frame on collamore02-windows
+(job mncs-control:4b5b269a746968d86635). This covered frame interoperability
+only. The native Index application ran on Linux.
