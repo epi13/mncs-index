@@ -562,7 +562,7 @@ fn admit_view(tree: bool, before: HeadInfo) -> (result: bool)
 {
     let marker: u64 = fsd.fs_find_entry([46,116,114,101,101,45,118,105,101,119]);
     if tree != (marker < 1024) { return false; }
-    if tree && fs_list_count() > 64 { return false; }
+    if tree && fs_list_count() > 1022 { return false; }
     if !before.valid && fsd.fs_find_entry(enc.head_filename()) < 1024 { return false; }
     return !before.valid || before.gen < 9999;
 }
@@ -587,7 +587,8 @@ fn logical_name(raw: [byte; up_to 64], tree: bool) -> (result: [byte; up_to 64])
     return buf[1..raw.len];
 }
 
-// Indexed only inside one stable, exclusively leased scan.
+// Indexed by eligible document ordinal, independent of metadata positions.
+// Both passes traverse the same exclusively leased view in listing order.
 record Folds { ready: [bool;64], values: [idigest.WinDigest;64] }
 
 fn empty_folds() -> (result: Folds) {
@@ -595,15 +596,12 @@ fn empty_folds() -> (result: Folds) {
     return Folds { ready: [false;64], values: [zero;64] };
 }
 
-fn fold_or_read(folds: Folds, live: bool, index: u64, size: u64) -> (result: idigest.WinDigest)
+fn fold_or_read(folds: Folds, ordinal: u64, index: u64, size: u64) -> (result: idigest.WinDigest)
     capability fs_root
     effect fs_read authorized_by fs_root
 {
-    if live && index < 64 {
-        let safe_i: u64 = select(index < 64, index, 0);
-        if folds.ready[safe_i] { return folds.values[safe_i]; }
-    }
-    return safe_fold_file(live,index,size);
+    if folds.ready[ordinal] { return folds.values[ordinal]; }
+    return safe_fold_file(true,index,size);
 }
 
 fn build_view(incremental: bool, watch_only_if_changed: bool, tree: bool) -> (result: BuildReceipt)
@@ -653,7 +651,7 @@ fn scan_one_entry(
     let fsize: u64 = safe_entry_size(true, i);
     let ext: [byte; up_to 8] = enc.extract_extension(fname);
     let fkind: u64 = ikind.classify_kind(ext, ext.len);
-    let wd: idigest.WinDigest = fold_or_read(folds, true, i, fsize);
+    let wd: idigest.WinDigest = fold_or_read(folds, acc.docs.count, i, fsize);
     let doc: DocEntry = DocEntry {
         kind: fkind,
         name_len: select(fname.len <= 32, fname.len, 32),

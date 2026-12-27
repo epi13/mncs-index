@@ -197,3 +197,9 @@ deltas) and the next open-word flag. The supervisor runs at most five
 rounds per pair, starting only one worker for asymmetric tail pages.
 No document data is passed in arguments. The zero-argument digest worker
 retains its original raw stdin and 32-byte response.
+
+Leased tree builds admit 64 documents and up to 1022 total entries before
+publication. The 1024-entry provider needs room for a new generation and
+temporary HEAD. The tree marker and internal .idx-* history consume listing
+space but no document slots. Prepared digests follow eligible-document
+order across the two passes of the exclusively leased scan.

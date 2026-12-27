@@ -105,6 +105,8 @@ if [[ -x "$t/leased.worker" ]]; then
     # A word spans the first page boundary, and the shorter file finishes
     # three pages earlier. The second document also contains non-UTF8 bytes.
     mkdir -m700 "$t/pages" "$t/pages/.tree-view" "$t/reference" "$t/reference/.tree-view" "$t/binary"
+    # Internal history must not consume document ordinals.
+    touch "$t/pages"/.idx-history-{1..70} "$t/reference"/.idx-history-{1..70}
     python3 - "$t/binary" <<'PY'
 from pathlib import Path
 import sys

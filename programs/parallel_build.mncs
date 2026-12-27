@@ -8,7 +8,7 @@ use mncs.index.native.engine.v1 as eng;
 use mncs.index.native.encoding.v1 as enc;
 use mncs.index.native.summary.v1 as summary;
 
-record Batch { pending: u64, folds: eng.Folds, ok: bool }
+record Batch { docs: u64, pending: u64, folds: eng.Folds, ok: bool }
 
 // Frames carry the FNV state and open-word bit across stdin boundaries.
 // Counts are deltas. An empty lane carries its previous state unchanged.
@@ -116,10 +116,10 @@ fn scan(program: [byte; up_to 1024], cwd: [byte; up_to 1024]) -> (result: Batch)
     effect process_run authorized_by process_capability
 {
     let count: u64 = fs_list_count();
-    let empty: Batch = Batch { pending: 64, folds: eng.empty_folds(), ok: true };
+    let empty: Batch = Batch { docs: 0, pending: 1024, folds: eng.empty_folds(), ok: true };
     let bad: Batch = Batch { ..empty, ok: false };
-    if count > 64 { return bad; }
-    iterate i up_to 64 carrying s: Batch = empty {
+    if count > 1022 { return bad; }
+    iterate i up_to 1024 carrying s: Batch = empty {
         if i >= count { return s; }
         let item: Batch = step(i,s,program,cwd);
         if !item.ok { return bad; }
@@ -138,19 +138,21 @@ fn step(i: u64, s: Batch, program: [byte; up_to 1024], cwd: [byte; up_to 1024]) 
     let bad: Batch = Batch { ..s, ok: false };
     let name: [byte; up_to 64] = fs_entry_name_at(i);
     let doc: bool = fs_entry_kind_at(i) == 0 && !enc.starts_with_idx_prefix(name);
-    let n: u64 = eng.safe_entry_size(doc,i);
-    if doc && n > 4096 { return bad; }
-    if doc && s.pending < 64 {
+    if !doc { return s; }
+    if s.docs >= 64 { return bad; }
+    let n: u64 = fs_entry_size_at(i);
+    if n > 4096 { return bad; }
+    if s.pending < 1024 {
         let j: u64 = s.pending;
         let m: u64 = fs_entry_size_at(j);
         let result_pair: Progress = run_pages(program,cwd,j,i,m,n);
         if !result_pair.ok { return bad; }
         let updated: eng.Folds = eng.Folds {
-            ready: replace(replace(s.folds.ready,j,true),i,true),
-            values: replace(replace(s.folds.values,j,result_pair.left),i,result_pair.right) };
-        return Batch { pending: 64, ok: true, folds: updated };
+            ready: replace(replace(s.folds.ready,s.docs-1,true),s.docs,true),
+            values: replace(replace(s.folds.values,s.docs-1,result_pair.left),s.docs,result_pair.right) };
+        return Batch { docs: s.docs+1, pending: 1024, ok: true, folds: updated };
     }
-    return Batch { ..s, pending: select(doc,i,s.pending) };
+    return Batch { ..s, docs: s.docs+1, pending: i };
 }
 
 fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
