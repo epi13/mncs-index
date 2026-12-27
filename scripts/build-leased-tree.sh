@@ -25,7 +25,7 @@ if (( $# == 5 )); then
     done
     [[ ! -e "$4.worker" && ! -L "$4.worker" ]] || exit 64
     clang -std=c11 -Wall -Wextra -Werror "-DMNCS_PROGRAM=\"$runner\"" \
-        "-DMNCS_WORKER_APP=\"$digest\"" "-DMNCS_WORKER_LIB=\"$lib\"" \
+        '-DMNCS_WORKER_PROFILE="page"' "-DMNCS_WORKER_APP=\"$digest\"" "-DMNCS_WORKER_LIB=\"$lib\"" \
         "-DMNCS_WORKER_STD=\"$std\"" "$1/tools/process_runtime/worker.c" -o "$worker"
     extra=("-DMNCS_PARALLEL_APP=\"$parallel\"" "-DMNCS_VM=\"$vm\"" "-DMNCS_WORKER=\"$worker\"")
 fi

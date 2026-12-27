@@ -99,3 +99,39 @@ jq -e '.error_code==5' "$t/bad"
 cp "$view/.idx-head.dat" "$t/corrupt-head"
 if publish build-inc tree 1; then exit 1; fi
 cmp "$t/corrupt-head" "$view/.idx-head.dat"
+
+if [[ -x "$t/leased.worker" ]]; then
+    python3 scripts/check-page-worker.py "$t/leased.worker" "$t/lib" "$stdlib"
+    # A word spans the first page boundary, and the shorter file finishes
+    # three pages earlier. The second document also contains non-UTF8 bytes.
+    mkdir -m700 "$t/pages" "$t/pages/.tree-view" "$t/reference" "$t/reference/.tree-view" "$t/binary"
+    python3 - "$t/binary" <<'PY'
+from pathlib import Path
+import sys
+root = Path(sys.argv[1])
+(root / "a.txt").write_bytes(b"Z"*1025)
+(root / "b.txt").write_bytes((b"abcd "*202 + b"wordCROSSES" + b"\n\0\xff"*1025)[:4096])
+PY
+    "$t/leased" "$t/reference" "$t/binary" 1 build tree >"$t/expected"
+    "$t/leased" "$t/pages" "$t/binary" 2 build tree >"$t/actual"
+    cmp "$t/expected" "$t/actual"
+    cmp "$t/reference/.idx-gen-0000.dat" "$t/pages/.idx-gen-0000.dat"
+    cp "$t/pages/.idx-head.dat" "$t/saved-head"
+    mv "$t/leased.worker" "$t/real-worker"
+    cat >"$t/leased.worker" <<'PY'
+#!/usr/bin/python3
+import pathlib, subprocess, sys
+root = pathlib.Path(__file__).parent
+data = sys.stdin.buffer.read(1025)
+if data[:8] != bytes.fromhex("cbf29ce484222325"):
+    (root / "continuation-seen").touch()
+    sys.exit(9)
+sys.exit(subprocess.run([root / "real-worker"], input=data).returncode)
+PY
+    chmod 700 "$t/leased.worker"
+    if "$t/leased" "$t/pages" "$t/binary" 2 build-inc tree 0; then exit 1; else test "$?" = 7; fi
+    test -f "$t/continuation-seen"
+    cmp "$t/saved-head" "$t/pages/.idx-head.dat"
+    test ! -e "$t/pages/.idx-gen-0001.dat"
+    echo 'paged serial parity and continuation failure PASS'
+fi

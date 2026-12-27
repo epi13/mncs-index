@@ -6,19 +6,35 @@ use mncs.index.native.encoding.v1 as enc;
 
 // One independent document per worker. Carry token state across windows.
 fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit) {
-    let data: [byte; up_to 1024] = ctx.stdin;
+    if ctx.argv_count == 1 {
+        if ctx.argv[0] != [112,97,103,101] { return app.failure([80],2); }
+        if ctx.stdin.len < 9 { return app.failure([80],2); }
+        if ctx.stdin[8] > 1 { return app.failure([80],2); }
+        let initial: digest.WinDigest = digest.WinDigest {
+            state: enc.get_u64_be(ctx.stdin[0..8],0), words: 0, lines: 0, open: ctx.stdin[8] == 1 };
+        let payload: [byte; up_to 1024] = ctx.stdin[9..ctx.stdin.len];
+        let final: digest.WinDigest = fold(payload,initial);
+        let blank: [byte;33] = [0;33];
+        let row: [byte;33] = copy_span(blank,0,frame(final,payload.len),0,32);
+        return app.success(replace(row,32,select(final.open,1,0) as byte));
+    }
+    if ctx.argv_count != 0 { return app.failure([80],2); }
     let initial: digest.WinDigest = digest.WinDigest {
         state: digest.empty_digest(), words: 0, lines: 0, open: false };
+    return app.success(frame(fold(ctx.stdin,initial),ctx.stdin.len));
+}
+
+fn fold(data: [byte; up_to 1024], initial: digest.WinDigest) -> (result: digest.WinDigest) {
     iterate i up_to 16 carrying state: digest.WinDigest = initial {
         let pos: u64 = i*64;
-        if pos >= data.len { return app.success(frame(state,data.len)); }
+        if pos >= data.len { return state; }
         let n: u64 = select(data.len-pos < 64,data.len-pos,64);
         let zero: [byte;64] = [0;64];
         let window: [byte;64] = copy_span(zero,0,data,pos,n);
         let part: digest.WinDigest = digest.leaf_window(state.state,window,n,state.open);
         next state = digest.WinDigest { ..part, words: state.words+part.words, lines: state.lines+part.lines };
     }
-    return app.success(frame(state,data.len));
+    return state;
 }
 
 fn frame(state: digest.WinDigest, n: u64) -> (result: [byte; up_to 32]) {

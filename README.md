@@ -181,10 +181,19 @@ or fourth argument to scripts/check-native-tree.sh. Keep both executables and
 the pinned application and library trees private and immutable. With a worker
 count of 2–8 the leased launcher runs build, build-inc and watch-step in tree
 mode with a single fixed process grant. Projection uses the requested ceiling.
-Digest work runs two documents at a time (up to 1024 bytes each). A remaining
-single document and larger documents use the serial fold. Incremental builds
+Digest work runs two documents at a time (up to 4096 bytes each). A remaining
+single document uses the serial fold. Incremental builds
 still digest the snapshot before classifying unchanged entries. Symbol parsing,
 ordering and publication stay in the parent under the exclusive view lease.
 The parent trusts the installed worker for digest computation, checks frame
 length and counts, and exits 7 before publication on worker failure. Re-run
 after restoring the worker. One worker selects the original serial application.
+
+Rebuild both executables together for the paged worker profile. Its fixed
+`page` argument selects a 9-byte header (big-endian FNV state and a 0 or 1
+open-word flag) plus up to 1015 document bytes. A 33-byte reply carries
+the original four 64-bit fields (page length, state, word and newline
+deltas) and the next open-word flag. The supervisor runs at most five
+rounds per pair, starting only one worker for asymmetric tail pages.
+No document data is passed in arguments. The zero-argument digest worker
+retains its original raw stdin and 32-byte response.
