@@ -1,0 +1,101 @@
+mncs 0.19;
+module mncs.index.native.declarations.v1;
+use mncs.index.extract.v1 as iextract;
+use mncs.index.native.encoding.v1 as enc;
+
+record SymEntry {
+    decl_kind: u64,
+    sym_len: u64,
+    sym: [byte; 48],
+    owner_digest: u64,
+    seq: u64
+}
+
+fn empty_sym() -> (result: SymEntry) {
+    return SymEntry {
+        decl_kind: 0, sym_len: 0, sym: [0; 48],
+        owner_digest: 0, seq: 0
+    };
+}
+
+fn is_sym_char(b: byte) -> (result: bool) {
+    let v: u64 = b as u64;
+    let lo: bool = v >= 97 && v <= 122;
+    let up: bool = v >= 65 && v <= 90;
+    let dg: bool = v >= 48 && v <= 57;
+    return lo || up || dg || v == 95 || v == 46;
+}
+
+fn extract_sym_from_line(line: [byte; up_to 64], owner_digest: u64, seq: u64) -> (result: SymEntry) {
+    let dk: u64 = iextract.classify_decl(line, line.len);
+    if dk == 0 {
+        return empty_sym();
+    }
+    let start: u64 = select(dk == 1 || dk == 3, 7, select(dk == 4, 4, 3));
+    if start >= line.len {
+        return empty_sym();
+    }
+    iterate i up_to 48 carrying acc: SymEntry = SymEntry {
+        decl_kind: dk, sym_len: 0, sym: [0; 48], owner_digest: owner_digest, seq: seq
+    } {
+        let pos: u64 = start +% i;
+        let in_range: bool = pos < line.len;
+        let safe_pos: u64 = select(in_range && line.len > 0, pos, 0);
+        let ch: byte = select(in_range && line.len > 0, line[safe_pos], 0);
+        let keep: bool = in_range && acc.sym_len == i && is_sym_char(ch);
+        next acc = select(
+            keep,
+            SymEntry {
+                decl_kind: dk,
+                sym_len: acc.sym_len +% 1,
+                sym: replace(acc.sym, i, ch),
+                owner_digest: owner_digest,
+                seq: seq
+            },
+            acc
+        );
+    }
+    return acc;
+}
+
+fn slice_raw_line(raw: [byte; up_to 64], trim_start: u64, line_len: u64) -> (result: [byte; up_to 64]) {
+    if trim_start >= line_len || line_len > raw.len {
+        return [];
+    }
+    let sz: u64 = line_len -% trim_start;
+    let z: [byte; 64] = [0; 64];
+    let buf: [byte; 64] = copy_span(z, 0, raw, trim_start, sz);
+    return buf[0..sz];
+}
+
+record Parsed { sym: SymEntry, used: u64 }
+
+// Both the serial reader and the supervised worker advance by exactly
+// one newline-terminated segment or one full 64-byte window.
+fn parse_window(raw: [byte; up_to 64], owner_digest: u64, seq: u64) -> (result: Parsed) {
+    iterate k over raw carrying nl: u64 = 1024 {
+        next nl = select(nl < 1024, nl, select(raw[k] == 10, k, 1024));
+    }
+    let line_len: u64 = select(nl < 1024, nl, raw.len);
+    iterate t over raw carrying lead: u64 = 1024 {
+        let live: bool = t < line_len;
+        let sp: bool = live && (raw[t] == 32 || raw[t] == 9);
+        next lead = select(lead < 1024, lead, select(live && !sp, t, 1024));
+    }
+    let trim_start: u64 = select(lead < 1024, lead, line_len);
+    let trimmed: [byte; up_to 64] = slice_raw_line(raw, trim_start, line_len);
+    let sym: SymEntry = extract_sym_from_line(trimmed, owner_digest, seq);
+    return Parsed { sym: sym, used: select(nl < 1024,nl +% 1,raw.len) };
+}
+
+fn encode_sym_record(s: SymEntry) -> (result: [byte; 64]) {
+    let z: [byte; 64] = [0; 64];
+    let b0: [byte; 64] = replace(z, 0, 2);
+    let b1: [byte; 64] = replace(b0, 1, (s.decl_kind & 255) as byte);
+    let b2: [byte; 64] = replace(b1, 2, (s.sym_len & 255) as byte);
+    iterate i up_to 48 carrying buf: [byte; 64] = b2 {
+        next buf = replace(buf, 3 +% i, s.sym[i]);
+    }
+    let b3: [byte; 64] = enc.put_u64_be(buf, 51, s.owner_digest);
+    return enc.put_u40_be(b3, 59, s.seq);
+}

@@ -134,6 +134,43 @@ PY
     "$t/leased" "$t/wide" "$t/corpus" 8 check | jq -e '.ok'
     echo 'eight live workers, odd tail and empty document parity PASS'
     python3 scripts/check-page-worker.py "$t/leased.worker" "$t/lib" "$stdlib"
+    # Two identical documents with declarations on both sides of window 12.
+    # The third document crosses a 64-byte parser window without a newline.
+    mkdir -m700 "$t/symbols" "$t/symbols/.tree-view" "$t/single" "$t/single/.tree-view" "$t/modules"
+    python3 - "$t/modules" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+data = b"".join(b"  fn name%02d()\n" % i for i in range(25))
+for file in ["a.mncs", "b.mncs"]:
+    (p / file).write_bytes(data)
+(p / "c.mncs").write_bytes(b"x"*64 + b"\trecord " + b"Z"*48 + b" {}\n" + b"x"*3900)
+PY
+    "$t/leased" "$t/single" "$t/modules" 1 build tree >"$t/serial-symbols"
+    "$t/leased" "$t/symbols" "$t/modules" 3 build tree >"$t/parallel-symbols"
+    jq -e '.symbols==49 and .sync_barriers==4' "$t/parallel-symbols"
+    cmp "$t/serial-symbols" "$t/parallel-symbols"
+    cmp "$t/single/.idx-gen-0000.dat" "$t/symbols/.idx-gen-0000.dat"
+    cp "$t/symbols/.idx-head.dat" "$t/symbol-head"
+    mv "$t/leased.worker" "$t/real-worker"
+    cat >"$t/leased.worker" <<'PY'
+#!/usr/bin/python3
+from pathlib import Path
+import subprocess, sys
+root = Path(__file__).parent
+data = sys.stdin.buffer.read()
+reply = bytearray(subprocess.check_output([root / "real-worker"], input=data))
+if data[8] in (4, 5) and len(reply) >= 97:
+    reply[35] = 49
+    (root / "invalid-symbol").touch()
+sys.stdout.buffer.write(reply)
+PY
+    chmod 700 "$t/leased.worker"
+    if "$t/leased" "$t/symbols" "$t/modules" 3 build-inc tree 0; then exit 1; else test "$?" = 7; fi
+    test -f "$t/invalid-symbol"
+    cmp "$t/symbol-head" "$t/symbols/.idx-head.dat"
+    test ! -e "$t/symbols/.idx-gen-0001.dat"
+    mv "$t/real-worker" "$t/leased.worker"
+    echo 'parallel declaration merge and invalid symbol refusal PASS'
     # A word spans the first page boundary, and the shorter file finishes
     # three pages earlier. The second document also contains non-UTF8 bytes.
     mkdir -m700 "$t/pages" "$t/pages/.tree-view" "$t/reference" "$t/reference/.tree-view" "$t/binary"

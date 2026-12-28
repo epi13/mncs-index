@@ -4,11 +4,12 @@ use mncs.std.application.v1 as app;
 use mncs.std.process.v1 as proc;
 use mncs.vm.process_group.v1 as group;
 use mncs.index.digest as digest;
+use mncs.index.kind.v1 as kind;
 use mncs.index.native.engine.v1 as eng;
 use mncs.index.native.encoding.v1 as enc;
 use mncs.index.native.summary.v1 as summary;
 
-record Batch { docs: u64, indices: [u64;64], sizes: [u64;64], folds: eng.Folds, ok: bool }
+record Batch { docs: u64, indices: [u64;64], sizes: [u64;64], offsets: [u64;64], source: [bool;64], folds: eng.Folds, ok: bool }
 record Pages { requests: [proc.ProcessRequest;8], ordinals: [u64;8], count: u64, ok: bool }
 
 fn length(size: u64, off: u64) -> (result: u64) {
@@ -16,14 +17,14 @@ fn length(size: u64, off: u64) -> (result: u64) {
     return select(size-off > 1015,1015,size-off);
 }
 
-fn page(index: u64, off: u64, size: u64, prior: digest.WinDigest) -> (result: [byte; up_to 1024])
+fn page(index: u64, off: u64, size: u64, parse: bool, prior: digest.WinDigest) -> (result: [byte; up_to 1024])
     capability fs_root
     effect fs_read authorized_by fs_root
 {
     let header: [byte;64] = enc.put_u64_be([0;64],0,prior.state);
     let blank: [byte;1024] = [0;1024];
     let base: [byte;1024] = copy_span(blank,0,header,0,8);
-    let start: [byte;1024] = replace(base,8,select(prior.open,1,0) as byte);
+    let start: [byte;1024] = replace(base,8,(select(parse,4,0)+select(prior.open,1,0)) as byte);
     iterate i up_to 16 carrying buf: [byte;1024] = start {
         let pos: u64 = i*64;
         if pos >= size { return buf[0..size+9]; }
@@ -35,11 +36,11 @@ fn page(index: u64, off: u64, size: u64, prior: digest.WinDigest) -> (result: [b
     return buf[0..size+9];
 }
 
-fn accepted(o: proc.ProcessObservation, size: u64) -> (result: bool) {
-    if !o.success || o.stdout.len != 33 || o.stderr.len != 0 || o.stdout_truncated ||
+fn accepted(o: proc.ProcessObservation, size: u64, parse: bool) -> (result: bool) {
+    if !o.success || o.stdout.len < 33 || o.stderr.len != 0 || o.stdout_truncated ||
         o.stderr_truncated || o.output_exhausted || o.deadline_exceeded { return false; }
     let row: [byte; up_to 64] = o.stdout[0..33];
-    if row[32] > 1 || enc.get_u64_be(row,0) != size || enc.get_u64_be(row,16) > size ||
+    if (row[32] as u64)/2 != select(parse,64,0) || enc.get_u64_be(row,0) != size || enc.get_u64_be(row,16) > size ||
         enc.get_u64_be(row,24) > size { return false; }
     return size > 0;
 }
@@ -47,12 +48,12 @@ fn accepted(o: proc.ProcessObservation, size: u64) -> (result: bool) {
 fn unpack(o: proc.ProcessObservation, prior: digest.WinDigest) -> (result: digest.WinDigest) {
     let row: [byte; up_to 64] = o.stdout[0..33];
     return digest.WinDigest { state: enc.get_u64_be(row,8), words: prior.words+enc.get_u64_be(row,16),
-        lines: prior.lines+enc.get_u64_be(row,24), open: row[32] == 1 };
+        lines: prior.lines+enc.get_u64_be(row,24), open: (row[32] as u64)%2 == 1 };
 }
 
 // Build a dense request vector for only the documents still carrying data.
 // The ordinal map preserves metadata gaps, empty files and ragged tails.
-fn gather(s: Batch, base: proc.ProcessRequest, start: u64, width: u64, off: u64)
+fn gather(s: Batch, base: proc.ProcessRequest, start: u64, width: u64, round: u64)
     -> (result: Pages)
     capability fs_root
     effect fs_read authorized_by fs_root
@@ -61,26 +62,29 @@ fn gather(s: Batch, base: proc.ProcessRequest, start: u64, width: u64, off: u64)
     iterate i up_to 8 carrying q: Pages = empty {
         let j: u64 = start+i;
         if i >= width || j >= s.docs { return q; }
-        let n: u64 = length(s.sizes[j],off);
-        next q = enqueue(s,base,q,j,off,n);
+        let left: u64 = length(s.sizes[j],s.offsets[j]);
+        let parse: bool = s.source[j] && round < 2;
+        let n: u64 = select(parse && left > 768,768,left);
+        next q = enqueue(s,base,q,j,parse,n);
     }
     return q;
 }
 
-fn enqueue(s: Batch, base: proc.ProcessRequest, q: Pages, j: u64, off: u64, n: u64)
+fn enqueue(s: Batch, base: proc.ProcessRequest, q: Pages, j: u64, parse: bool, n: u64)
     -> (result: Pages)
     capability fs_root
     effect fs_read authorized_by fs_root
 {
     if !q.ok || n == 0 { return q; }
-    let data: [byte; up_to 1024] = page(s.indices[j],off,n,s.folds.values[j]);
+    let data: [byte; up_to 1024] = page(s.indices[j],s.offsets[j],n,parse,s.folds.values[j]);
     if data.len != n+9 { return Pages { ..q, ok: false }; }
-    let req: proc.ProcessRequest = proc.ProcessRequest { ..base, stdin: data };
+    let req: proc.ProcessRequest = proc.ProcessRequest { ..base, stdin: data,
+        stdout_limit: select(parse,801,64) };
     return Pages { ..q, requests: replace(q.requests,q.count,req),
         ordinals: replace(q.ordinals,q.count,j), count: q.count+1 };
 }
 
-fn advance(s: Batch, q: Pages, off: u64) -> (result: Batch)
+fn advance(s: Batch, q: Pages, round: u64) -> (result: Batch)
     capability process_capability
     effect process_run authorized_by process_capability
 {
@@ -89,14 +93,43 @@ fn advance(s: Batch, q: Pages, off: u64) -> (result: Batch)
     if q.count == 0 { return s; }
     let results: group.Group = group.supervise(q.requests[0..q.count],false,3*q.count);
     if !results.complete || !results.cleaned || results.admitted != q.count { return bad; }
-    iterate i up_to 8 carrying values: [digest.WinDigest;64] = s.folds.values {
-        if i >= q.count { return Batch { ..s, folds: eng.Folds { ..s.folds, values: values } }; }
+    iterate i up_to 8 carrying acc: Batch = s {
+        if i >= q.count || !acc.ok { return acc; }
         let j: u64 = q.ordinals[i];
-        let o: proc.ProcessObservation = results.observations[i];
-        if !accepted(o,length(s.sizes[j],off)) { return bad; }
-        next values = replace(values,j,unpack(o,values[j]));
+        next acc = accept_page(acc,j,results.observations[i],q.requests[i].stdin.len-9,round);
     }
-    return Batch { ..s, folds: eng.Folds { ..s.folds, values: values } };
+    return acc;
+}
+
+fn accept_page(s: Batch, j: u64, o: proc.ProcessObservation, offered: u64, round: u64) -> (result: Batch) {
+    let bad: Batch = Batch { ..s, ok: false };
+    if o.stdout.len < 33 { return bad; }
+    let used: u64 = enc.get_u64_be(o.stdout[0..8],0);
+    let parse: bool = s.source[j] && round < 2;
+    if used > offered || !accepted(o,used,parse) { return bad; }
+    if !parse && (used != offered || o.stdout.len != 33) { return bad; }
+    if o.stdout.len > 801 || (o.stdout.len-33)%64 != 0 { return bad; }
+    let count: u64 = (o.stdout.len-33)/64;
+    if used < offered && used < 12 { return bad; }
+    let prior: eng.Declarations = s.folds.declarations[j];
+    if count+prior.count > 24 { return bad; }
+    iterate k up_to 12 carrying rows: eng.Declarations = prior {
+        if k >= count { return store(s,j,o,used,rows); }
+        let pos: u64 = 33+k*64;
+        let raw: [byte; up_to 64] = o.stdout[pos..pos+64];
+        let sym: eng.SymEntry = eng.decode_sym_record(raw);
+        if sym.decl_kind < 1 || sym.decl_kind > 4 || sym.sym_len == 0 || sym.owner_digest != 0
+            || sym.seq != k || raw[2] > 48 { return bad; }
+        next rows = eng.Declarations { rows: replace(rows.rows,rows.count,sym), count: rows.count+1 };
+    }
+    return store(s,j,o,used,rows);
+}
+
+fn store(s: Batch, j: u64, o: proc.ProcessObservation, used: u64, rows: eng.Declarations) -> (result: Batch) {
+    let value: digest.WinDigest = unpack(o,s.folds.values[j]);
+    let folds: eng.Folds = eng.Folds { ..s.folds, values: replace(s.folds.values,j,value),
+        declarations: replace(s.folds.declarations,j,rows) };
+    return Batch { ..s, folds: folds, offsets: replace(s.offsets,j,s.offsets[j]+used) };
 }
 
 fn run_pages(s: Batch, base: proc.ProcessRequest, start: u64, width: u64) -> (result: Batch)
@@ -105,11 +138,11 @@ fn run_pages(s: Batch, base: proc.ProcessRequest, start: u64, width: u64) -> (re
     effect fs_read authorized_by fs_root
     effect process_run authorized_by process_capability
 {
-    iterate k up_to 5 carrying state: Batch = s {
+    iterate k up_to 7 carrying state: Batch = s {
         if !state.ok { return state; }
-        let q: Pages = gather(state,base,start,width,k*1015);
+        let q: Pages = gather(state,base,start,width,k);
         if q.ok && q.count == 0 { return state; }
-        next state = advance(state,q,k*1015);
+        next state = advance(state,q,k);
     }
     return state;
 }
@@ -123,8 +156,8 @@ fn scan(program: [byte; up_to 1024], cwd: [byte; up_to 1024], width: u64) -> (re
 {
     let count: u64 = fs_list_count();
     let zero: digest.WinDigest = digest.WinDigest { state: digest.empty_digest(), words: 0, lines: 0, open: false };
-    let empty: Batch = Batch { docs: 0, indices: [0;64], sizes: [0;64], ok: true,
-        folds: eng.Folds { ready: [false;64], values: [zero;64] } };
+    let empty: Batch = Batch { docs: 0, indices: [0;64], sizes: [0;64], offsets: [0;64], source: [false;64], ok: true,
+        folds: eng.Folds { ..eng.empty_folds(), ready: [false;64], values: [zero;64] } };
     let bad: Batch = Batch { ..empty, ok: false };
     if count > 1022 || width < 2 || width > 8 { return bad; }
     iterate i up_to 1024 carrying s: Batch = empty {
@@ -135,7 +168,8 @@ fn scan(program: [byte; up_to 1024], cwd: [byte; up_to 1024], width: u64) -> (re
         let size: u64 = fs_entry_size_at(i);
         if doc && size > 4096 { return bad; }
         let slot: u64 = select(doc,s.docs,0);
-        next s = select(doc,Batch { ..s,
+        let ext: [byte; up_to 8] = enc.extract_extension(eng.logical_name(name,true));
+        next s = select(doc,Batch { ..s, source: replace(s.source,slot,kind.classify_kind(ext,ext.len) == 1),
             folds: eng.Folds { ..s.folds, ready: replace(s.folds.ready,slot,true) },
             indices: replace(s.indices,slot,i),
             sizes: replace(s.sizes,slot,size), docs: s.docs+1 },s);

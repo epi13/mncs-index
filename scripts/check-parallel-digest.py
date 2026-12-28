@@ -90,6 +90,8 @@ def main():
         lib = root / "lib/mncs/index"
         (lib / "native").mkdir(parents=True)
         shutil.copy(ROOT / "src/digest.mncs",lib)
+        shutil.copy(ROOT / "src/extract.mncs",lib)
+        shutil.copy(ROOT / "src/native/declarations.mncs",lib / "native")
         shutil.copy(ROOT / "src/native/encoding.mncs",lib / "native")
         (root / "apps").mkdir()
         (root / "programs").mkdir()

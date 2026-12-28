@@ -181,10 +181,11 @@ or fourth argument to scripts/check-native-tree.sh. Keep both executables and
 the pinned application and library trees private and immutable. With a worker
 count of 2–8 the leased launcher runs build, build-inc and watch-step in tree
 mode with a single fixed process grant. Projection uses the requested ceiling.
-Digest work uses the same ceiling in batches of up to eight documents (4096
+Digest and MNCS declaration work use the same ceiling in batches of up to eight documents (4096
 bytes each). Empty documents retain the initial digest. Incremental builds
-still digest the snapshot before classifying unchanged entries. Symbol parsing,
-ordering and publication stay in the parent under the exclusive view lease.
+still digest the snapshot before classifying unchanged entries. Workers parse declarations alongside the digest. The parent attaches the
+final owner digest and merges symbols by document ordinal and declaration
+sequence under the exclusive view lease before publication.
 The parent trusts the installed worker for digest computation, checks frame
 length and counts, and exits 7 before publication on worker failure. Re-run
 after restoring the worker. One worker selects the original serial application.
@@ -193,9 +194,18 @@ Rebuild both executables together for the paged worker profile. Its fixed
 `page` argument selects a 9-byte header (big-endian FNV state and a 0 or 1
 open-word flag) plus up to 1015 document bytes. A 33-byte reply carries
 the original four 64-bit fields (page length, state, word and newline
-deltas) and the next open-word flag. The supervisor runs at most five
-rounds per batch, skipping finished documents and applying results in original
-document order. Use compiler b793f81 or later and VM 5486368 or later.
+deltas) and the next open-word flag. Digest-only inputs take at most five rounds.
+For MNCS inputs, the first two requests set bit 2 in the open-word byte
+and offer at most 768 bytes each. A worker consumes up to twelve newline
+or 64-byte segments per request, preserving the serial 24-segment limit.
+The digest covers exactly the consumed prefix. The next request starts
+at the returned byte count, including any suffix the previous worker
+left unread. A declaration reply sets bit 7 in the open-word byte and
+appends zero to twelve 64-byte symbol records. Local sequence numbers
+start at zero and the owner is zero until the full digest is known.
+The supervisor checks framing, kinds, sizes, ordinals and ownership.
+It needs at most seven rounds per batch, skips finished documents and
+preserves the serial 64-symbol generation limit. Use compiler b793f81 or later and VM 5486368 or later.
 No document data is passed in arguments. The zero-argument digest worker
 retains its original raw stdin and 32-byte response.
 

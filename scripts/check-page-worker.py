@@ -32,3 +32,23 @@ for data in [b"", bytes(8), bytes(8)+b"\x02", bytes(1025)]:
     result = subprocess.run([worker], input=data, capture_output=True, timeout=45)
     assert result.returncode and not result.stdout
 print("malformed and oversized refusal PASS")
+
+# Twelve complete segments advance the digest only over the consumed prefix.
+# The thirteenth line remains available to the next supervisor round.
+prefix = b"".join(b"\tfn symbol%02d()\n" % i for i in range(12))
+request = struct.pack(">QB", 14695981039346656037, 4) + prefix + b"fn later()"
+reply = subprocess.check_output([worker], input=request, timeout=45)
+assert len(reply) == 801
+size, state, words, lines, flags = struct.unpack(">QQQQB", reply[:33])
+assert (size, words, lines, flags) == (len(prefix), 24, 12, 128)
+assert reply[:32] == subprocess.check_output(raw, input=prefix, timeout=45)
+for i in range(12):
+    row = reply[33+64*i:97+64*i]
+    assert row[:3] == bytes([2, 2, 8])
+    assert row[3:11] == b"symbol%02d" % i
+    assert row[11:59] == bytes(48)
+    assert int.from_bytes(row[59:], "big") == i
+for data in (bytes(8)+b"\x04", bytes(8)+b"\x05"+bytes(769)):
+    result = subprocess.run([worker], input=data, capture_output=True, timeout=45)
+    assert result.returncode and not result.stdout
+print("declaration prefix, sequence, digest and bounds PASS")

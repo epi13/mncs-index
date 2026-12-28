@@ -2,6 +2,7 @@ mncs 0.19;
 module mncs.index.digest_worker.v1;
 use mncs.std.application.v1 as app;
 use mncs.index.digest as digest;
+use mncs.index.native.declarations.v1 as decl;
 use mncs.index.native.encoding.v1 as enc;
 
 // One independent document per worker. Carry token state across windows.
@@ -9,6 +10,10 @@ fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit) {
     if ctx.argv_count == 1 {
         if ctx.argv[0] != [112,97,103,101] { return app.failure([80],2); }
         if ctx.stdin.len < 9 { return app.failure([80],2); }
+        if ctx.stdin[8] == 4 || ctx.stdin[8] == 5 {
+            if ctx.stdin.len <= 9 || ctx.stdin.len > 777 { return app.failure([80],2); }
+            return declarations(ctx.stdin[9..ctx.stdin.len],enc.get_u64_be(ctx.stdin[0..8],0),ctx.stdin[8] == 5);
+        }
         if ctx.stdin[8] > 1 { return app.failure([80],2); }
         let initial: digest.WinDigest = digest.WinDigest {
             state: enc.get_u64_be(ctx.stdin[0..8],0), words: 0, lines: 0, open: ctx.stdin[8] == 1 };
@@ -44,4 +49,28 @@ fn frame(state: digest.WinDigest, n: u64) -> (result: [byte; up_to 32]) {
     let d: [byte;64] = enc.put_u64_be(c,24,state.lines);
     let blank: [byte;32] = [0;32];
     return copy_span(blank,0,d,0,32);
+}
+
+// Consume at most twelve complete parser windows. Unconsumed bytes
+// stay in the leased source and are excluded from this digest delta.
+record Scan { used: u64, count: u64, data: [byte;1024] }
+fn declarations(data: [byte; up_to 1024], state: u64, open: bool) -> (result: app.ApplicationExit) {
+    iterate i up_to 12 carrying s: Scan = Scan { used: 0, count: 0, data: [0;1024] } {
+        if s.used >= data.len { return finish(s,data,state,open); }
+        let end: u64 = select(s.used+64 > data.len,data.len,s.used+64);
+        let parsed: decl.Parsed = decl.parse_window(data[s.used..end],0,s.count);
+        let got: bool = parsed.sym.sym_len > 0;
+        let row: [byte;64] = decl.encode_sym_record(parsed.sym);
+        next s = Scan { used: s.used+parsed.used, count: s.count+select(got,1,0),
+            data: copy_span(s.data,33+s.count*64,row,0,64) };
+    }
+    return finish(s,data,state,open);
+}
+
+fn finish(s: Scan, data: [byte; up_to 1024], state: u64, open: bool) -> (result: app.ApplicationExit) {
+    let initial: digest.WinDigest = digest.WinDigest { state: state, open: open, words: 0, lines: 0 };
+    let final: digest.WinDigest = fold(data[0..s.used],initial);
+    let buf: [byte;1024] = copy_span(s.data,0,frame(final,s.used),0,32);
+    let reply: [byte;1024] = replace(buf,32,select(final.open,129,128) as byte);
+    return app.success(reply[0..33+s.count*64]);
 }

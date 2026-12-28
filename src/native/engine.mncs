@@ -9,7 +9,7 @@ use mncs.std.byte_writer.v1 as bw;
 use mncs.platform.fs_durable.v1 as fsd;
 use mncs.index.digest as idigest;
 use mncs.index.kind.v1 as ikind;
-use mncs.index.extract.v1 as iextract;
+use mncs.index.native.declarations.v1 as decl;
 use mncs.index.order.v1 as iorder;
 use mncs.index.native.encoding.v1 as enc;
 
@@ -175,15 +175,8 @@ fn decode_doc_record(raw: [byte; up_to 64]) -> (result: DocEntry) {
 }
 
 fn encode_sym_record(s: SymEntry) -> (result: [byte; 64]) {
-    let z: [byte; 64] = [0; 64];
-    let b0: [byte; 64] = replace(z, 0, 2);
-    let b1: [byte; 64] = replace(b0, 1, (s.decl_kind & 255) as byte);
-    let b2: [byte; 64] = replace(b1, 2, (s.sym_len & 255) as byte);
-    iterate i up_to 48 carrying buf: [byte; 64] = b2 {
-        next buf = replace(buf, 3 +% i, s.sym[i]);
-    }
-    let b3: [byte; 64] = enc.put_u64_be(buf, 51, s.owner_digest);
-    return enc.put_u40_be(b3, 59, s.seq);
+    return decl.encode_sym_record(decl.SymEntry { decl_kind: s.decl_kind, sym_len: s.sym_len,
+        sym: s.sym, owner_digest: s.owner_digest, seq: s.seq });
 }
 
 fn decode_sym_record(raw: [byte; up_to 64]) -> (result: SymEntry) {
@@ -364,60 +357,19 @@ fn fold_file_bytes(idx: u64, file_size: u64) -> (result: idigest.WinDigest)
     return st;
 }
 
-fn is_sym_char(b: byte) -> (result: bool) {
-    let v: u64 = b as u64;
-    let lo: bool = v >= 97 && v <= 122;
-    let up: bool = v >= 65 && v <= 90;
-    let dg: bool = v >= 48 && v <= 57;
-    return lo || up || dg || v == 95 || v == 46;
+fn owned_symbol(item: decl.SymEntry) -> (result: SymEntry) {
+    return SymEntry { decl_kind: item.decl_kind, sym_len: item.sym_len,
+        sym: item.sym, owner_digest: item.owner_digest, seq: item.seq };
 }
 
 fn extract_sym_from_line(line: [byte; up_to 64], owner_digest: u64, seq: u64) -> (result: SymEntry) {
-    let dk: u64 = iextract.classify_decl(line, line.len);
-    if dk == 0 {
-        return empty_sym();
-    }
-    let start: u64 = select(dk == 1 || dk == 3, 7, select(dk == 4, 4, 3));
-    if start >= line.len {
-        return empty_sym();
-    }
-    iterate i up_to 48 carrying acc: SymEntry = SymEntry {
-        decl_kind: dk, sym_len: 0, sym: [0; 48], owner_digest: owner_digest, seq: seq
-    } {
-        let pos: u64 = start +% i;
-        let in_range: bool = pos < line.len;
-        let safe_pos: u64 = select(in_range && line.len > 0, pos, 0);
-        let ch: byte = select(in_range && line.len > 0, line[safe_pos], 0);
-        let keep: bool = in_range && acc.sym_len == i && is_sym_char(ch);
-        next acc = select(
-            keep,
-            SymEntry {
-                decl_kind: dk,
-                sym_len: acc.sym_len +% 1,
-                sym: replace(acc.sym, i, ch),
-                owner_digest: owner_digest,
-                seq: seq
-            },
-            acc
-        );
-    }
-    return acc;
+    return owned_symbol(decl.extract_sym_from_line(line,owner_digest,seq));
 }
 
 record LineScanState {
     offset: u64,
     syms: SymTable,
     seq: u64
-}
-
-fn slice_raw_line(raw: [byte; up_to 64], trim_start: u64, line_len: u64) -> (result: [byte; up_to 64]) {
-    if trim_start >= line_len || line_len > raw.len {
-        return [];
-    }
-    let sz: u64 = line_len -% trim_start;
-    let z: [byte; 64] = [0; 64];
-    let buf: [byte; 64] = copy_span(z, 0, raw, trim_start, sz);
-    return buf[0..sz];
 }
 
 fn scan_mncs_symbols(
@@ -435,18 +387,8 @@ fn scan_mncs_symbols(
         let rem: u64 = select(active, file_size -% st.offset, 0);
         let rlen: u64 = select(rem > 64, 64, rem);
         let raw: [byte; up_to 64] = safe_read_bytes(active, idx, st.offset, rlen);
-        iterate k over raw carrying nl: u64 = 1024 {
-            next nl = select(nl < 1024, nl, select(raw[k] == 10, k, 1024));
-        }
-        let line_len: u64 = select(nl < 1024, nl, raw.len);
-        iterate t over raw carrying lead: u64 = 1024 {
-            let live: bool = t < line_len;
-            let sp: bool = live && (raw[t] == 32 || raw[t] == 9);
-            next lead = select(lead < 1024, lead, select(live && !sp, t, 1024));
-        }
-        let trim_start: u64 = select(lead < 1024, lead, line_len);
-        let trimmed: [byte; up_to 64] = select(active, slice_raw_line(raw, trim_start, line_len), []);
-        let sym: SymEntry = select(active, extract_sym_from_line(trimmed, owner_digest, st.seq), empty_sym());
+        let parsed: decl.Parsed = decl.parse_window(raw,owner_digest,st.seq);
+        let sym: SymEntry = owned_symbol(parsed.sym);
         let got_sym: bool = active && sym.decl_kind > 0 && sym.sym_len > 0 && st.syms.count < 64;
         let slot: u64 = select(got_sym, st.syms.count, 0);
         let next_syms: SymTable = select(
@@ -454,7 +396,7 @@ fn scan_mncs_symbols(
             SymTable { items: replace(st.syms.items, slot, sym), count: st.syms.count +% 1 },
             st.syms
         );
-        let next_off: u64 = select(active, st.offset +% select(nl < 1024, nl +% 1, raw.len), st.offset);
+        let next_off: u64 = select(active, st.offset +% parsed.used, st.offset);
         next st = LineScanState {
             offset: next_off,
             syms: next_syms,
@@ -589,11 +531,22 @@ fn logical_name(raw: [byte; up_to 64], tree: bool) -> (result: [byte; up_to 64])
 
 // Indexed by eligible document ordinal, independent of metadata positions.
 // Both passes traverse the same exclusively leased view in listing order.
-record Folds { ready: [bool;64], values: [idigest.WinDigest;64] }
+record Declarations { rows: [SymEntry;24], count: u64 }
+record Folds { ready: [bool;64], values: [idigest.WinDigest;64], declarations: [Declarations;64] }
+
+fn merge_declarations(table: SymTable, rows: Declarations, owner: u64) -> (result: SymTable) {
+    iterate i up_to 24 carrying t: SymTable = table {
+        if i >= rows.count || t.count >= 64 { return t; }
+        let sym: SymEntry = SymEntry { ..rows.rows[i], owner_digest: owner, seq: i };
+        next t = SymTable { items: replace(t.items,t.count,sym), count: t.count+1 };
+    }
+    return t;
+}
 
 fn empty_folds() -> (result: Folds) {
     let zero: idigest.WinDigest = idigest.WinDigest { state: 0, words: 0, lines: 0, open: false };
-    return Folds { ready: [false;64], values: [zero;64] };
+    let blank: Declarations = Declarations { rows: [empty_sym();24], count: 0 };
+    return Folds { ready: [false;64], values: [zero;64], declarations: [blank;64] };
 }
 
 fn fold_or_read(folds: Folds, ordinal: u64, index: u64, size: u64) -> (result: idigest.WinDigest)
@@ -670,9 +623,11 @@ fn scan_one_entry(
         iorder.classify_change(prev_present, prev_dig, true, doc.digest),
         1
     );
-    let next_syms: SymTable = safe_scan_mncs_symbols(
-        fkind == 1, i, fsize, doc.digest, acc.syms
+    let prepared: bool = folds.ready[acc.docs.count] && fkind == 1;
+    let scanned: SymTable = safe_scan_mncs_symbols(
+        fkind == 1 && !prepared, i, fsize, doc.digest, acc.syms
     );
+    let next_syms: SymTable = merge_declarations(scanned,folds.declarations[acc.docs.count],doc.digest);
     return ScanAccum {
         docs: insert_doc_sorted(acc.docs, doc),
         syms: next_syms,
