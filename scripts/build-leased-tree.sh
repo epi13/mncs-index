@@ -27,7 +27,7 @@ if (( $# == 5 )); then
     clang -std=c11 -Wall -Wextra -Werror "-DMNCS_PROGRAM=\"$runner\"" \
         '-DMNCS_WORKER_PROFILE="page"' "-DMNCS_WORKER_APP=\"$digest\"" "-DMNCS_WORKER_LIB=\"$lib\"" \
         "-DMNCS_WORKER_STD=\"$std\"" "$1/tools/process_runtime/worker.c" -o "$worker"
-    extra=("-DMNCS_PARALLEL_APP=\"$parallel\"" "-DMNCS_VM=\"$vm\"" "-DMNCS_WORKER=\"$worker\"")
+    extra=(-DMNCS_WORKER_WIDTH "-DMNCS_PARALLEL_APP=\"$parallel\"" "-DMNCS_VM=\"$vm\"" "-DMNCS_WORKER=\"$worker\"")
 fi
 clang "${extra[@]}" -std=c11 -pthread -Wall -Wextra -Werror \
     "-DMNCS_APP=\"$app\"" "-DMNCS_RUNNER=\"$runner\"" \

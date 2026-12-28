@@ -2,17 +2,14 @@ mncs 0.19;
 module mncs.index.parallel_build.v1;
 use mncs.std.application.v1 as app;
 use mncs.std.process.v1 as proc;
-use mncs.vm.process_session.v1 as session;
+use mncs.vm.process_group.v1 as group;
 use mncs.index.digest as digest;
 use mncs.index.native.engine.v1 as eng;
 use mncs.index.native.encoding.v1 as enc;
 use mncs.index.native.summary.v1 as summary;
 
-record Batch { docs: u64, pending: u64, folds: eng.Folds, ok: bool }
-
-// Frames carry the FNV state and open-word bit across stdin boundaries.
-// Counts are deltas. An empty lane carries its previous state unchanged.
-record Progress { left: digest.WinDigest, right: digest.WinDigest, ok: bool }
+record Batch { docs: u64, indices: [u64;64], sizes: [u64;64], folds: eng.Folds, ok: bool }
+record Pages { requests: [proc.ProcessRequest;8], ordinals: [u64;8], count: u64, ok: bool }
 
 fn length(size: u64, off: u64) -> (result: u64) {
     if off >= size { return 0; }
@@ -53,62 +50,71 @@ fn unpack(o: proc.ProcessObservation, prior: digest.WinDigest) -> (result: diges
         lines: prior.lines+enc.get_u64_be(row,24), open: row[32] == 1 };
 }
 
-fn run_pages(program: [byte; up_to 1024], cwd: [byte; up_to 1024], j: u64, i: u64, m: u64, n: u64)
-    -> (result: Progress)
+// Build a dense request vector for only the documents still carrying data.
+// The ordinal map preserves metadata gaps, empty files and ragged tails.
+fn gather(s: Batch, base: proc.ProcessRequest, start: u64, width: u64, off: u64)
+    -> (result: Pages)
+    capability fs_root
+    effect fs_read authorized_by fs_root
+{
+    let empty: Pages = Pages { requests: [base;8], ordinals: [0;8], count: 0, ok: true };
+    iterate i up_to 8 carrying q: Pages = empty {
+        let j: u64 = start+i;
+        if i >= width || j >= s.docs { return q; }
+        let n: u64 = length(s.sizes[j],off);
+        next q = enqueue(s,base,q,j,off,n);
+    }
+    return q;
+}
+
+fn enqueue(s: Batch, base: proc.ProcessRequest, q: Pages, j: u64, off: u64, n: u64)
+    -> (result: Pages)
+    capability fs_root
+    effect fs_read authorized_by fs_root
+{
+    if !q.ok || n == 0 { return q; }
+    let data: [byte; up_to 1024] = page(s.indices[j],off,n,s.folds.values[j]);
+    if data.len != n+9 { return Pages { ..q, ok: false }; }
+    let req: proc.ProcessRequest = proc.ProcessRequest { ..base, stdin: data };
+    return Pages { ..q, requests: replace(q.requests,q.count,req),
+        ordinals: replace(q.ordinals,q.count,j), count: q.count+1 };
+}
+
+fn advance(s: Batch, q: Pages, off: u64) -> (result: Batch)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let bad: Batch = Batch { ..s, ok: false };
+    if !q.ok { return bad; }
+    if q.count == 0 { return s; }
+    let results: group.Group = group.supervise(q.requests[0..q.count],false,3*q.count);
+    if !results.complete || !results.cleaned || results.admitted != q.count { return bad; }
+    iterate i up_to 8 carrying values: [digest.WinDigest;64] = s.folds.values {
+        if i >= q.count { return Batch { ..s, folds: eng.Folds { ..s.folds, values: values } }; }
+        let j: u64 = q.ordinals[i];
+        let o: proc.ProcessObservation = results.observations[i];
+        if !accepted(o,length(s.sizes[j],off)) { return bad; }
+        next values = replace(values,j,unpack(o,values[j]));
+    }
+    return Batch { ..s, folds: eng.Folds { ..s.folds, values: values } };
+}
+
+fn run_pages(s: Batch, base: proc.ProcessRequest, start: u64, width: u64) -> (result: Batch)
     capability fs_root
     capability process_capability
     effect fs_read authorized_by fs_root
     effect process_run authorized_by process_capability
 {
-    let zero: digest.WinDigest = digest.WinDigest { state: digest.empty_digest(), words: 0, lines: 0, open: false };
-    let init: Progress = Progress { left: zero, right: zero, ok: true };
-    let bad: Progress = Progress { ..init, ok: false };
-    if m > 4096 || n > 4096 { return bad; }
-    iterate k up_to 5 carrying state: Progress = init {
-        let off: u64 = k*1015;
-        let a: u64 = length(m,off);
-        let b: u64 = length(n,off);
-        if a == 0 && b == 0 { return state; }
-        let left: [byte; up_to 1024] = page(j,off,a,state.left);
-        let right: [byte; up_to 1024] = page(i,off,b,state.right);
-        if left.len != a+9 || right.len != b+9 { return bad; }
-        let req: proc.ProcessRequest = proc.ProcessRequest {
-            program: program, argv: [], argv_count: 0, current_dir: cwd,
-            environment: [], environment_count: 0,
-            resources: proc.ProcessResourceEnvelope { memory_high_bytes: 0, memory_max_bytes: 0,
-                swap_max_bytes: 0, has_swap_max: false, process_max: 0 },
-            stdin: left, stdin_chunks: [], stdin_chunk_count: 0,
-            stdout_limit: 64, stderr_limit: 256, deadline_ms: 30000 };
-        let updated: Progress = advance(req,proc.ProcessRequest { ..req, stdin: right },a,b,state);
-        if !updated.ok { return bad; }
-        next state = updated;
+    iterate k up_to 5 carrying state: Batch = s {
+        if !state.ok { return state; }
+        let q: Pages = gather(state,base,start,width,k*1015);
+        if q.ok && q.count == 0 { return state; }
+        next state = advance(state,q,k*1015);
     }
     return state;
 }
 
-fn advance(left: proc.ProcessRequest, right: proc.ProcessRequest, a: u64, b: u64, state: Progress)
-    -> (result: Progress)
-    capability process_capability
-    effect process_run authorized_by process_capability
-{
-    let bad: Progress = Progress { ..state, ok: false };
-    if a == 0 || b == 0 {
-        let single: proc.ProcessStartResult = proc.start(select(a == 0,right,left));
-        if !single.has_handle { return bad; }
-        let done: proc.ProcessObservation = proc.reap(single.handle);
-        if !session.definitive(done.status,session.settled(done),done.has_exit_code,done.exit_code,done.success)
-            || !accepted(done,a+b) { return bad; }
-        if a == 0 { return Progress { ..state, right: unpack(done,state.right) }; }
-        return Progress { ..state, left: unpack(done,state.left) };
-    }
-    let pair: session.Pair = session.supervise_pair(left,right,false);
-    if !pair.complete || !pair.cleaned || !accepted(pair.first,a) || !accepted(pair.second,b) { return bad; }
-    return Progress { left: unpack(pair.first,state.left), right: unpack(pair.second,state.right), ok: true };
-}
-
-// One two-document batch in flight. No publication occurs until every
-// admitted batch is complete and both children in each batch are reaped.
-fn scan(program: [byte; up_to 1024], cwd: [byte; up_to 1024]) -> (result: Batch)
+fn scan(program: [byte; up_to 1024], cwd: [byte; up_to 1024], width: u64) -> (result: Batch)
     capability fs_root
     capability process_capability
     effect fs_list authorized_by fs_root
@@ -116,43 +122,46 @@ fn scan(program: [byte; up_to 1024], cwd: [byte; up_to 1024]) -> (result: Batch)
     effect process_run authorized_by process_capability
 {
     let count: u64 = fs_list_count();
-    let empty: Batch = Batch { docs: 0, pending: 1024, folds: eng.empty_folds(), ok: true };
+    let zero: digest.WinDigest = digest.WinDigest { state: digest.empty_digest(), words: 0, lines: 0, open: false };
+    let empty: Batch = Batch { docs: 0, indices: [0;64], sizes: [0;64], ok: true,
+        folds: eng.Folds { ready: [false;64], values: [zero;64] } };
     let bad: Batch = Batch { ..empty, ok: false };
-    if count > 1022 { return bad; }
+    if count > 1022 || width < 2 || width > 8 { return bad; }
     iterate i up_to 1024 carrying s: Batch = empty {
-        if i >= count { return s; }
-        let item: Batch = step(i,s,program,cwd);
-        if !item.ok { return bad; }
-        next s = item;
+        if i >= count { return dispatch(s,program,cwd,width); }
+        let name: [byte; up_to 64] = fs_entry_name_at(i);
+        let doc: bool = fs_entry_kind_at(i) == 0 && !enc.starts_with_idx_prefix(name);
+        if doc && s.docs >= 64 { return bad; }
+        let size: u64 = fs_entry_size_at(i);
+        if doc && size > 4096 { return bad; }
+        let slot: u64 = select(doc,s.docs,0);
+        next s = select(doc,Batch { ..s,
+            folds: eng.Folds { ..s.folds, ready: replace(s.folds.ready,slot,true) },
+            indices: replace(s.indices,slot,i),
+            sizes: replace(s.sizes,slot,size), docs: s.docs+1 },s);
     }
-    return s;
+    return bad;
 }
 
-fn step(i: u64, s: Batch, program: [byte; up_to 1024], cwd: [byte; up_to 1024]) -> (result: Batch)
+fn dispatch(s: Batch, program: [byte; up_to 1024], cwd: [byte; up_to 1024], width: u64)
+    -> (result: Batch)
     capability fs_root
     capability process_capability
-    effect fs_list authorized_by fs_root
     effect fs_read authorized_by fs_root
     effect process_run authorized_by process_capability
 {
-    let bad: Batch = Batch { ..s, ok: false };
-    let name: [byte; up_to 64] = fs_entry_name_at(i);
-    let doc: bool = fs_entry_kind_at(i) == 0 && !enc.starts_with_idx_prefix(name);
-    if !doc { return s; }
-    if s.docs >= 64 { return bad; }
-    let n: u64 = fs_entry_size_at(i);
-    if n > 4096 { return bad; }
-    if s.pending < 1024 {
-        let j: u64 = s.pending;
-        let m: u64 = fs_entry_size_at(j);
-        let result_pair: Progress = run_pages(program,cwd,j,i,m,n);
-        if !result_pair.ok { return bad; }
-        let updated: eng.Folds = eng.Folds {
-            ready: replace(replace(s.folds.ready,s.docs-1,true),s.docs,true),
-            values: replace(replace(s.folds.values,s.docs-1,result_pair.left),s.docs,result_pair.right) };
-        return Batch { docs: s.docs+1, pending: 1024, ok: true, folds: updated };
+    let req: proc.ProcessRequest = proc.ProcessRequest {
+        program: program, argv: [], argv_count: 0, current_dir: cwd,
+        environment: [], environment_count: 0,
+        resources: proc.ProcessResourceEnvelope { memory_high_bytes: 0, memory_max_bytes: 0,
+            swap_max_bytes: 0, has_swap_max: false, process_max: 0 },
+        stdin: [], stdin_chunks: [], stdin_chunk_count: 0,
+        stdout_limit: 64, stderr_limit: 256, deadline_ms: 30000 };
+    iterate i up_to 32 carrying state: Batch = s {
+        if !state.ok || i*width >= s.docs { return state; }
+        next state = run_pages(state,req,i*width,width);
     }
-    return Batch { ..s, docs: s.docs+1, pending: i };
+    return state;
 }
 
 fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
@@ -163,11 +172,13 @@ fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
     effect fs_write authorized_by fs_root
     effect process_run authorized_by process_capability
 {
-    if ctx.argv_count < 3 || ctx.argv_count > 4 { return app.failure([65],2); }
-    let cmd: [byte; up_to 1024] = ctx.argv[1];
+    if ctx.argv_count < 4 || ctx.argv_count > 5 { return app.failure([65],2); }
+    let width: u64 = enc.parse_u64_arg(ctx.argv[1]);
+    if width < 2 || width > 8 { return app.failure([65],2); }
+    let cmd: [byte; up_to 1024] = ctx.argv[2];
     let inc: bool = cmd == [98,117,105,108,100,45,105,110,99];
     let watch: bool = cmd == [119,97,116,99,104,45,115,116,101,112];
-    if ctx.argv[2] != [116,114,101,101] || (!inc && !watch && cmd != [98,117,105,108,100]) {
+    if ctx.argv[3] != [116,114,101,101] || (!inc && !watch && cmd != [98,117,105,108,100]) {
         return app.failure([65],2);
     }
     let head: eng.HeadInfo = eng.read_head();
@@ -176,11 +187,11 @@ fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
         let verified: eng.CheckReport = eng.check_store();
         if !verified.ok { return app.failure([73],1); }
     }
-    if ctx.argv_count == 4 {
-        let expected: u64 = enc.parse_u64_arg(ctx.argv[3]);
+    if ctx.argv_count == 5 {
+        let expected: u64 = enc.parse_u64_arg(ctx.argv[4]);
         if !head.valid || expected != head.gen { return app.failure([83],3); }
     }
-    let batch: Batch = scan(ctx.argv[0],ctx.current_dir);
+    let batch: Batch = scan(ctx.argv[0],ctx.current_dir,width);
     if !batch.ok { return app.failure([87],7); }
     let r: eng.BuildReceipt = eng.publish_view(inc || watch,watch,true,batch.folds);
     return app.ApplicationExit { stdout: summary.format_build_json(r), stderr: [], exit_code: select(r.ok,0,1) };

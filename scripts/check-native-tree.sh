@@ -101,6 +101,38 @@ if publish build-inc tree 1; then exit 1; fi
 cmp "$t/corrupt-head" "$view/.idx-head.dat"
 
 if [[ -x "$t/leased.worker" ]]; then
+    # A serial or pair-only supervisor cannot satisfy this barrier. Include
+    # an empty file and an odd tail to check dense scatter into document order.
+    mkdir -m700 "$t/wide" "$t/wide/.tree-view" "$t/plain" "$t/plain/.tree-view" "$t/corpus"
+    for tag in A B C D E F G H I; do printf '%s' "$tag" >"$t/corpus/$tag.txt"; done
+    : >"$t/corpus/Z.txt"
+    "$t/leased" "$t/plain" "$t/corpus" 1 build tree >"$t/plain-result"
+    mv "$t/leased.worker" "$t/fixed"
+    cat >"$t/leased.worker" <<'PY'
+#!/usr/bin/python3
+from pathlib import Path
+import subprocess, sys, time
+root = Path(__file__).parent
+data = sys.stdin.buffer.read(1025)
+if len(data) != 10 or not 65 <= data[-1] <= 73:
+    sys.exit(8)
+(root / ("arrived-" + str(data[-1]))).touch(exist_ok=False)
+end = time.monotonic() + 8
+while len(list(root.glob("arrived-*"))) < 8:
+    if time.monotonic() >= end:
+        sys.exit(9)
+    time.sleep(.01)
+sys.exit(subprocess.run([root / "fixed"], input=data).returncode)
+PY
+    chmod 700 "$t/leased.worker"
+    "$t/leased" "$t/wide" "$t/corpus" 8 build tree >"$t/wide-result"
+    test "$(find "$t" -maxdepth 1 -name 'arrived-*' | wc -l)" = 9
+    cmp "$t/plain-result" "$t/wide-result"
+    cmp "$t/plain/.idx-head.dat" "$t/wide/.idx-head.dat"
+    cmp "$t/plain/.idx-gen-0000.dat" "$t/wide/.idx-gen-0000.dat"
+    mv "$t/fixed" "$t/leased.worker"
+    "$t/leased" "$t/wide" "$t/corpus" 8 check | jq -e '.ok'
+    echo 'eight live workers, odd tail and empty document parity PASS'
     python3 scripts/check-page-worker.py "$t/leased.worker" "$t/lib" "$stdlib"
     # A word spans the first page boundary, and the shorter file finishes
     # three pages earlier. The second document also contains non-UTF8 bytes.
