@@ -112,9 +112,9 @@ jobs:
           persist-credentials: false
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
-      - name: Build mncs executor
+      - name: Build pinned executor and retained session library
         working-directory: mncs-language
-        run: cargo build -p mncs-cli
+        run: cargo build --locked -p mncs-cli -p mncs-embed
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -124,6 +124,8 @@ jobs:
         run: |
           set -euo pipefail
           export MNCS_BIN="$PWD/mncs-language/target/debug/mncs"
+          export MNCS_EMBED_LIB="$PWD/mncs-language/target/debug/libmncs_embed.so"
+          test -s "$MNCS_EMBED_LIB"
           python3 -m pytest tests/ -q
 
   native-gen10:
