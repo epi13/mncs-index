@@ -61,7 +61,7 @@ fn out_pin_ok() -> (result: [byte; up_to 1024]) {
 }
 
 fn get_arg1(ctx: app.ApplicationContext) -> (result: [byte; up_to 1024]) {
-    if ctx.argv_count < 2 {
+    if ctx.argv_count < 2 || ctx.argv.len < 2 {
         return [];
     }
     return ctx.argv[1];
@@ -73,11 +73,11 @@ fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
     effect fs_read authorized_by fs_root
     effect fs_write authorized_by fs_root
 {
-    if ctx.argv_count == 0 {
+    if ctx.argv_count != ctx.argv.len || ctx.argv.len == 0 {
         return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 2 };
     }
     let cmd: [byte; up_to 1024] = ctx.argv[0];
-    let has_arg1: bool = ctx.argv_count >= 2;
+    let has_arg1: bool = ctx.argv.len >= 2;
     let arg1: [byte; up_to 1024] = get_arg1(ctx);
 
     let tree: bool = exact_cmd(arg1, [116,114,101,101]);
@@ -85,7 +85,7 @@ fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
         exact_cmd(cmd, [98,117,105,108,100,45,105,110,99]) ||
         exact_cmd(cmd, [119,97,116,99,104,45,115,116,101,112]);
     if mutation {
-        if ctx.argv_count > 3 || (has_arg1 && !tree) {
+        if ctx.argv.len > 3 || (has_arg1 && !tree) {
             return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 2 };
         }
         let before: eng.HeadInfo = eng.read_head();
@@ -98,7 +98,7 @@ fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
                 return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 1 };
             }
         }
-        if ctx.argv_count == 3 {
+        if ctx.argv.len == 3 {
             let expected: u64 = enc.parse_u64_arg(ctx.argv[2]);
             if !before.valid || expected > 9999 || expected != before.gen {
                 return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 3 };

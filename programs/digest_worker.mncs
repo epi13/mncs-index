@@ -7,7 +7,7 @@ use mncs.index.native.encoding.v1 as enc;
 
 // One independent document per worker. Carry token state across windows.
 fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit) {
-    if ctx.argv_count == 1 {
+    if ctx.argv_count == 1 && ctx.argv.len == 1 {
         if ctx.argv[0] != [112,97,103,101] { return app.failure([80],2); }
         if ctx.stdin.len < 9 { return app.failure([80],2); }
         if ctx.stdin[8] == 4 || ctx.stdin[8] == 5 {

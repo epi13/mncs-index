@@ -206,7 +206,7 @@ fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
     effect fs_write authorized_by fs_root
     effect process_run authorized_by process_capability
 {
-    if ctx.argv_count < 4 || ctx.argv_count > 5 { return app.failure([65],2); }
+    if ctx.argv_count != ctx.argv.len || ctx.argv.len < 4 || ctx.argv.len > 5 { return app.failure([65],2); }
     let width: u64 = enc.parse_u64_arg(ctx.argv[1]);
     if width < 2 || width > 8 { return app.failure([65],2); }
     let cmd: [byte; up_to 1024] = ctx.argv[2];
@@ -221,7 +221,7 @@ fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
         let verified: eng.CheckReport = eng.check_store();
         if !verified.ok { return app.failure([73],1); }
     }
-    if ctx.argv_count == 5 {
+    if ctx.argv.len == 5 {
         let expected: u64 = enc.parse_u64_arg(ctx.argv[4]);
         if !head.valid || expected != head.gen { return app.failure([83],3); }
     }
