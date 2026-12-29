@@ -34,10 +34,7 @@ def test_repeatability(kernels, workdir):
 def test_kernel_call_counts_reproducible(binary, workdir):
     """Identical builds issue identical MNCS call counts at workers=8.
 
-    Producer memo reads take the kernel lock, so consumers cannot slip
-    a duplicate K_TOKVAL/K_TOKDIG submission past a torn read: PRESS-010
-    economics are reproducible under concurrency, not just convergent
-    in meaning. Fresh handles (cold caches) each run.
+    Cold-cache validation batches must be independent of producer timing.
     """
     _, corpus_dir, _ = workdir
     counts = []
@@ -118,3 +115,21 @@ def test_mncs_fingerprint_agrees_across_workers(kernels, workdir):
     assert a.mncs_fingerprint and b.mncs_fingerprint
     assert a.mncs_fingerprint == b.mncs_fingerprint
     assert a.index_hash == b.index_hash
+
+
+def test_shared_tokens_form_one_validation_batch(binary, monkeypatch):
+    from mncs_index.pipeline import BuildConfig, Pipeline
+
+    fresh = Kernels(Bridge(binary=binary, src_dir=SRC))
+    batches = []
+    validate = fresh.validate8
+
+    def record(tokens):
+        batches.append(tuple(tokens))
+        return validate(tokens)
+
+    monkeypatch.setattr(fresh, "validate8", record)
+    files = [("a.md", b"alpha bravo"), ("b.md", b"bravo charlie")]
+    for workers in (8, 1):
+        Pipeline(fresh, BuildConfig(workers=workers, queue_size=1)).build_files(files)
+        assert batches == [(b"alpha", b"bravo", b"charlie")]

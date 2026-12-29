@@ -208,26 +208,26 @@ class Pipeline:
         state_lock = threading.Lock()
         producers_done = threading.Event()
 
+        # Freeze the missing vocabulary before consumers can publish verdicts.
+        # A lock around each producer's lookup still allows duplicate work
+        # while another producer's validation is queued.
+        vocabulary = {tok for plan in plans for tok in plan.tokens}
+        with self.k._lock:
+            vocabulary.difference_update(self.k._token_valid)
+        pending = sorted(vocabulary)
+
         def produce(plan: FilePlan) -> None:
             self._check_cancel()
             if plan.windows:
                 for seq, chunk in enumerate(plan.windows):
                     self._check_cancel()
                     self._put(work, KernelItem(K_LEAF, plan.file_id, seq, chunk))
-            # Empty files need no MNCS call: their digest is defined by
-            # the kernel as empty_digest() (handled in assembly).
-            # Token validation in batches of 8 through validate8.
-            # The memo read takes the kernel lock: consumers publish
-            # verdicts under it, and an unlocked scan can miss a
-            # just-published verdict, submit a duplicate K_TOKVAL,
-            # and make Bridge.stats.calls run-dependent (PRESS-010
-            # economics must be reproducible under concurrency).
-            with self.k._lock:
-                uncached = [t for t in plan.tokens if t not in self.k._token_valid]
-            for b in range(0, len(uncached), 8):
+            # File IDs are dense. Distribute whole batches across producers
+            # so the number of validate8 calls is independent of scheduling.
+            for start in range(plan.file_id * 8, len(pending), len(plans) * 8):
                 self._check_cancel()
-                batch = tuple(uncached[b : b + 8])
-                self._put(work, KernelItem(K_TOKVAL, plan.file_id, b // 8, toks=batch))
+                batch = tuple(pending[start : start + 8])
+                self._put(work, KernelItem(K_TOKVAL, plan.file_id, start // 8, toks=batch))
             # Token digests for tokens not yet known.
             for tok in plan.tokens:
                 with state_lock:
@@ -278,6 +278,13 @@ class Pipeline:
             max_workers=n_kern, thread_name_prefix="mncs-kern"
         )
         try:
+            # Initialize the shared seed once before parallel cold-cache reads.
+            if plans:
+                self._check_cancel()
+                try:
+                    self.k.empty_digest()
+                except Exception as exc:
+                    raise BuildFailed(f"indexing failed: {exc}") from exc
             consumers = [kern_pool.submit(consume) for _ in range(n_kern)]
             chunks = [plans[i::n_plan] for i in range(n_plan)]
             producers = [
