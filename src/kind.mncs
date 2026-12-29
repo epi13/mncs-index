@@ -9,7 +9,7 @@ mncs 0.8;
 module mncs.index.kind.v1;
 
 fn classify_kind(ext: [byte; up_to 8], length: u64) -> (result: u64) {
-    if length == 4 {
+    if length == 4 && ext.len >= 4 {
         if (ext[0] as u64) == 109 {
             if (ext[1] as u64) == 110 {
                 if (ext[2] as u64) == 99 {
@@ -20,14 +20,14 @@ fn classify_kind(ext: [byte; up_to 8], length: u64) -> (result: u64) {
             }
         }
     }
-    if length == 2 {
+    if length == 2 && ext.len >= 2 {
         if (ext[0] as u64) == 109 {
             if (ext[1] as u64) == 100 {
                 return 2;
             }
         }
     }
-    if length == 4 {
+    if length == 4 && ext.len >= 4 {
         if (ext[0] as u64) == 106 {
             if (ext[1] as u64) == 115 {
                 if (ext[2] as u64) == 111 {
@@ -38,7 +38,7 @@ fn classify_kind(ext: [byte; up_to 8], length: u64) -> (result: u64) {
             }
         }
     }
-    if length == 4 {
+    if length == 4 && ext.len >= 4 {
         if (ext[0] as u64) == 116 {
             if (ext[1] as u64) == 111 {
                 if (ext[2] as u64) == 109 {
@@ -49,7 +49,7 @@ fn classify_kind(ext: [byte; up_to 8], length: u64) -> (result: u64) {
             }
         }
     }
-    if length == 4 {
+    if length == 4 && ext.len >= 4 {
         if (ext[0] as u64) == 121 {
             if (ext[1] as u64) == 97 {
                 if (ext[2] as u64) == 109 {
@@ -60,7 +60,7 @@ fn classify_kind(ext: [byte; up_to 8], length: u64) -> (result: u64) {
             }
         }
     }
-    if length == 3 {
+    if length == 3 && ext.len >= 3 {
         if (ext[0] as u64) == 121 {
             if (ext[1] as u64) == 109 {
                 if (ext[2] as u64) == 108 {
@@ -69,7 +69,7 @@ fn classify_kind(ext: [byte; up_to 8], length: u64) -> (result: u64) {
             }
         }
     }
-    if length == 3 {
+    if length == 3 && ext.len >= 3 {
         if (ext[0] as u64) == 116 {
             if (ext[1] as u64) == 120 {
                 if (ext[2] as u64) == 116 {
@@ -78,7 +78,7 @@ fn classify_kind(ext: [byte; up_to 8], length: u64) -> (result: u64) {
             }
         }
     }
-    if length == 4 {
+    if length == 4 && ext.len >= 4 {
         if (ext[0] as u64) == 116 {
             if (ext[1] as u64) == 101 {
                 if (ext[2] as u64) == 120 {
@@ -89,7 +89,7 @@ fn classify_kind(ext: [byte; up_to 8], length: u64) -> (result: u64) {
             }
         }
     }
-    if length == 3 {
+    if length == 3 && ext.len >= 3 {
         if (ext[0] as u64) == 108 {
             if (ext[1] as u64) == 111 {
                 if (ext[2] as u64) == 103 {

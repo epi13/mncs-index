@@ -24,6 +24,8 @@ test kernels_digest_kind_order_partition_and_feed() -> (result: TestResult) {
     let k_mncs: u64 = ikind.classify_kind([109, 110, 99, 115], 4);
     let k_md: u64 = ikind.classify_kind([109, 100], 2);
     let k_json: u64 = ikind.classify_kind([106, 115, 111, 110], 4);
+    let truncated: u64 = ikind.classify_kind([109, 110, 99], 4);
+    let padded: u64 = ikind.classify_kind([109, 100, 0, 0], 2);
 
     // 3. Order & change classification
     let less_ab: bool = iorder.path_less([97, 46, 109, 110, 99, 115], 6, [98, 46, 109, 110, 99, 115], 6);
@@ -47,7 +49,7 @@ test kernels_digest_kind_order_partition_and_feed() -> (result: TestResult) {
     return from_assertion(equals_bool(
         true,
         w1.words == 2 && w1.lines == 1 && c_ab != c_ba
-            && k_mncs == 1 && k_md == 2 && k_json == 3
+            && k_mncs == 1 && k_md == 2 && k_json == 3 && truncated == 0 && padded == 2
             && less_ab && chg_same == 0 && chg_mod == 3 && chg_add == 1 && chg_rem == 2
             && p_admit == 0 && p_dup == 1 && p_conflict == 2 && p_stale == 3
             && p_comp == 0 && p_incomp == 1
