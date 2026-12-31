@@ -167,7 +167,7 @@ sub-0.11 profiles still refuse by design.
 | 016 | `DURABILITY_LEVELS` barriers, `check` fsync audit | `store.py` |
 | 017 | `.pins/` files, PID-liveness reaping | `store.py` |
 | 018 | retention strings, `os.unlink` reclamation | `store.py` (`compact`) |
-| 007 | polling loop, quiet-period coalescing, `validate_every` | `watch.py` |
+| 007 | polling effects in Python, quiet windows and validation policy in MNCS | `watch.py`, `src/watch.mncs` |
 | 019 | (none — not faked) local-only assumption | pipeline/merge |
 | 004 | shared generic FNV-1a fold (the old xor-free workaround is retired) | `src/digest.mncs`, `src/scan.mncs`, `mncs.std.fnv1a.v1` |
 | 009 | (none — factored loops remain deliberate) | `digest.mncs` fold, factored loops |

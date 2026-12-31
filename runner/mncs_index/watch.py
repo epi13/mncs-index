@@ -53,7 +53,7 @@ class Watcher:
         self.interval_s = interval_s
         self.quiet_polls = quiet_polls
         self.rich = rich
-        self.validate_every = max(1, validate_every)
+        self.validate_every = validate_every
         self.events: list[dict] = []
         self.validations = 0
         self._stop = threading.Event()
@@ -82,17 +82,15 @@ class Watcher:
             # watch pressure resembles the eventual MNCS design.
             corpus = _acquire(self.root, self.config)
             hint = (corpus.snapshot_id, len(corpus.items))
-            if hint != last_hint:
-                last_hint = hint
-                stable = 0
-            else:
-                stable += 1
-            if stable >= self.quiet_polls:
-                quiet_windows += 1
+            poll = self.kernels.watch_poll(
+                hint == last_hint, stable, quiet_windows, self.quiet_polls, self.validate_every
+            )
+            last_hint = hint
+            stable, quiet_windows = poll["stable"], poll["windows"]
+            if poll["quiet"]:
                 prev, established, prev_crc = self.store.load_head()
                 hints_moved = prev.snapshot_id != corpus.snapshot_id
-                due = quiet_windows % self.validate_every == 0
-                if not hints_moved and not due:
+                if not self.kernels.watch_should_validate(hints_moved, poll["due"]):
                     time.sleep(self.interval_s)
                     continue
                 gen = prev.generation + 1
@@ -100,7 +98,7 @@ class Watcher:
                     gen, prev, prev_crc
                 )
                 self.validations += 1
-                if not hints_moved and all(v == 0 for v in verdicts.values()):
+                if not self.kernels.watch_should_publish(hints_moved, any(verdicts.values())):
                     # Periodic authoritative validation confirmed HEAD is
                     # current; publish nothing, keep watching.
                     self.events.append(

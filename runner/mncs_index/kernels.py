@@ -19,6 +19,8 @@ SCAN_SRC = "scan.mncs"
 SCAN_MOD = "mncs.index.scan"
 KIND_SRC = "kind.mncs"
 KIND_MOD = "mncs.index.kind.v1"
+WATCH_SRC = "watch.mncs"
+WATCH_MOD = "mncs.index.watch.v1"
 ORDER_SRC = "order.mncs"
 ORDER_MOD = "mncs.index.order.v1"
 EXTRACT_SRC = "extract.mncs"
@@ -280,6 +282,24 @@ class Kernels:
                 u64(len(needle)),
                 boolean(term_any),
             ],
+        )
+
+    def watch_poll(self, same_hint: bool, stable: int, windows: int,
+                   quiet_polls: int, validate_every: int) -> dict:
+        return self.b.call_record(
+            WATCH_SRC, WATCH_MOD, "poll",
+            [boolean(same_hint), u64(stable), u64(windows),
+             u64(max(0, quiet_polls)), u64(max(0, validate_every))],
+        )
+
+    def watch_should_validate(self, moved: bool, due: bool) -> bool:
+        return self.b.call_bool(
+            WATCH_SRC, WATCH_MOD, "should_validate", [boolean(moved), boolean(due)]
+        )
+
+    def watch_should_publish(self, moved: bool, changed: bool) -> bool:
+        return self.b.call_bool(
+            WATCH_SRC, WATCH_MOD, "should_publish", [boolean(moved), boolean(changed)]
         )
 
     def lineage_move(self, removed: int, added: int, same_path: bool) -> bool:

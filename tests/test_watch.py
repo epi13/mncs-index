@@ -142,3 +142,28 @@ def test_watch_follows_mutations(kernels, tmp_path):
     ref, _ = rebuild_bytes(kernels, str(corpus), workers=2, seed=3)
     assert snap.index_hash == ref.index_hash
     assert any(v == 1 for ev in watcher.events for v in ev["verdicts"].values())
+
+
+def test_native_quiet_windows_survive_a_burst(kernels):
+    stable = windows = 0
+    observations = []
+    for same in (False, True, True, True, False, True, True, True):
+        poll = kernels.watch_poll(same, stable, windows, 2, 3)
+        stable, windows = poll["stable"], poll["windows"]
+        observations.append((poll["quiet"], poll["due"]))
+    waiting = (False, False)
+    quiet = (True, False)
+    assert observations == [waiting, waiting, quiet, quiet, waiting, waiting, (True, True), quiet]
+    assert windows == 1
+
+
+def test_native_watch_backstop_and_publication(kernels):
+    for cadence in (0, 1):
+        poll = kernels.watch_poll(False, 0, 0, 0, cadence)
+        assert poll["quiet"] and poll["due"]
+    assert not kernels.watch_should_validate(False, False)
+    assert kernels.watch_should_validate(False, True)
+    assert kernels.watch_should_validate(True, False)
+    assert not kernels.watch_should_publish(False, False)
+    assert kernels.watch_should_publish(False, True)
+    assert kernels.watch_should_publish(True, False)

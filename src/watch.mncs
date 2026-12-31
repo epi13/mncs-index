@@ -1,0 +1,30 @@
+mncs 0.13;
+
+// Polling effects stay with the host. Quiet windows count across bursts,
+// including the windows where a changed hint prompts immediate validation.
+module mncs.index.watch.v1;
+
+record Poll { stable: u64, windows: u64, quiet: bool, due: bool }
+
+fn poll(same_hint: bool, stable: u64, windows: u64, quiet_polls: u64,
+        validate_every: u64) -> (result: Poll) {
+    // Saturate once the quiet threshold is met. A new hint resets only
+    // the consecutive sample count, not the periodic validation schedule.
+    let increment: u64 = select(stable < quiet_polls, 1, 0);
+    let count: u64 = select(same_hint, stable +% increment, 0);
+    if count < quiet_polls {
+        return Poll { stable: count, windows: windows, quiet: false, due: false };
+    }
+    let due: bool = validate_every <= 1 || windows >= validate_every -% 1;
+    return Poll { stable: count, windows: select(due, 0, windows +% 1), quiet: true, due: due };
+}
+
+fn should_validate(hints_moved: bool, due: bool) -> (result: bool) {
+    return hints_moved || due;
+}
+
+// A periodic validation can uncover changes invisible to discovery hints.
+// A moved hint also requires publishing the new discovery metadata.
+fn should_publish(hints_moved: bool, content_changed: bool) -> (result: bool) {
+    return hints_moved || content_changed;
+}
