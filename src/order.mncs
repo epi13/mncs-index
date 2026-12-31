@@ -115,3 +115,10 @@ fn classify_change(old_present: bool, old_digest: u64, new_present: bool, new_di
     }
     return 0;
 }
+
+// One digest group can prove a move only for a unique pair of distinct
+// paths. Copies, merges and unchanged paths keep their separate verdicts.
+fn lineage_move(removed: u64, added: u64, same_path: bool) -> (result: bool) {
+    if same_path { return false; }
+    return removed == 1 && added == 1;
+}

@@ -282,6 +282,12 @@ class Kernels:
             ],
         )
 
+    def lineage_move(self, removed: int, added: int, same_path: bool) -> bool:
+        return self.b.call_bool(
+            ORDER_SRC, ORDER_MOD, "lineage_move",
+            [u64(removed), u64(added), boolean(same_path)],
+        )
+
     def classify_change(
         self, old_present: bool, old_digest: int, new_present: bool, new_digest: int
     ) -> int:

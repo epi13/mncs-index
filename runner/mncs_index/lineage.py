@@ -23,6 +23,10 @@ incremental equivalence tests pin.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
+
+from .bridge import Bridge
+from .kernels import Kernels
 
 MOVED = "moved"
 ADDED = "added"
@@ -49,6 +53,8 @@ class Lineage:
 def resolve(
     removed: list[tuple[str, int]],
     added: list[tuple[str, int]],
+    *,
+    kernels: Kernels | None = None,
 ) -> list[Lineage]:
     """Link removed/added paths by content identity.
 
@@ -59,6 +65,22 @@ def resolve(
     anything else stays unlinked remove+add. Output is canonically
     ordered.
     """
+    if not removed and not added:
+        return []
+    if kernels is not None:
+        return _resolve(removed, added, kernels)
+    bridge = Bridge()
+    try:
+        return _resolve(removed, added, Kernels(bridge))
+    finally:
+        bridge.close()
+
+
+def _resolve(
+    removed: list[tuple[str, int]], added: list[tuple[str, int]], kernels: Kernels
+) -> list[Lineage]:
+    # Reuse decisions for repeated group shapes within this snapshot only.
+    is_move = lru_cache(maxsize=64)(kernels.lineage_move)
     by_digest_r: dict[int, list[str]] = {}
     for path, digest in removed:
         by_digest_r.setdefault(digest, []).append(path)
@@ -69,11 +91,8 @@ def resolve(
     for digest in sorted(set(by_digest_r) | set(by_digest_a)):
         olds = sorted(by_digest_r.get(digest, []))
         news = sorted(by_digest_a.get(digest, []))
-        if (
-            len(olds) == 1
-            and len(news) == 1
-            and olds[0] != news[0]
-        ):
+        same_path = bool(olds and news and olds[0] == news[0])
+        if is_move(len(olds), len(news), same_path):
             out.append(Lineage(old=olds[0], new=news[0], kind=MOVED, digest=digest))
         else:
             out.extend(

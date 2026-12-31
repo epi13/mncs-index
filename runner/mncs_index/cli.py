@@ -110,7 +110,7 @@ def cmd_build(args) -> int:
                 "kind": item.kind,
                 "digest": hex16(item.digest),
             }
-            for item in resolve_lineage(removed, added)
+            for item in resolve_lineage(removed, added, kernels=kernels)
         ]
         print(
             json.dumps(

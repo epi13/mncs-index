@@ -307,7 +307,14 @@ def test_use_cycle_converges(kernels, branch):
     _assert_converged(kernels, inc2, corpus_dir)
 
 
-# -- lineage unit contract (kernel-free, deterministic) --------------------
+# -- lineage contract (native, deterministic) --------------------
+
+
+def test_lineage_same_path_is_not_a_move(kernels):
+    assert resolve([("尾", 7)], [("尾", 7)], kernels=kernels) == [
+        Lineage(old=None, new="尾", kind=ADDED, digest=7),
+        Lineage(old="尾", new=None, kind=REMOVED, digest=7),
+    ]
 
 
 def test_lineage_exact_move():
