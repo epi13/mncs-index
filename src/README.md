@@ -26,7 +26,7 @@ Those two kernels therefore need the standard-library search path when
 studied or executed:
 
 ```bash
-MNCS_LIBRARY_PATH=../mncs-language/library \
+MNCS_LIBRARY_PATH=../mncs-stdlib/library \
   mncs source-study src/digest.mncs --node-id local
 ```
 

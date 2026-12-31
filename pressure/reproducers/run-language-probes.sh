@@ -4,7 +4,7 @@
 # Runs the smallest legal .mncs programs for each granted capability and
 # checks the recorded verdicts. Requires the mncs-language executor:
 #   MNCS_BIN (default: ../mncs-language/target/debug/mncs)
-#   MNCS_LIBRARY_PATH (default: ../mncs-language/library)
+#   MNCS_LIBRARY_PATH (default: ../mncs-stdlib/library)
 #
 # Exact commands, outputs, and costs measured 2026-09-07 are recorded in
 # pressure/registry.md (PRESS-001/002/003/006/007 slice-4 notes).
@@ -12,7 +12,7 @@ set -euo pipefail
 
 REPRO="$(cd "$(dirname "$0")" && pwd)"
 MNCS_BIN="${MNCS_BIN:-$(cd "$REPRO/../../.." && pwd)/mncs-language/target/debug/mncs}"
-export MNCS_LIBRARY_PATH="${MNCS_LIBRARY_PATH:-$(cd "$REPRO/../../.." && pwd)/mncs-language/library}"
+export MNCS_LIBRARY_PATH="${MNCS_LIBRARY_PATH:-$(cd "$REPRO/../../.." && pwd)/mncs-stdlib/library}"
 BACKEND=mncs-research-bytecode
 
 check() { # check <result.json> <case-id> <expected-status>

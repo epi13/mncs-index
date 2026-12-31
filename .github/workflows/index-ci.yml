@@ -12,8 +12,8 @@ jobs:
   kernel-study:
     runs-on: ubuntu-latest
     env:
-      # source-study resolves the pinned language standard library through this root.
-      MNCS_LIBRARY_PATH: ${{ github.workspace }}/mncs-language/library
+      # source-study resolves the pinned standard library through this root.
+      MNCS_LIBRARY_PATH: ${{ github.workspace }}/mncs-stdlib/library
     steps:
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -31,6 +31,13 @@ jobs:
           ref: ${{ steps.language-lock.outputs.revision }}
           path: mncs-language
           fetch-depth: 1
+          persist-credentials: false
+      - name: Check out the canonical library for the pinned executor
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: epi13/mncs-stdlib
+          ref: 4f138275e4b5bb9d813d8b3dcf6758eea7b55988
+          path: mncs-stdlib
           persist-credentials: false
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -91,7 +98,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: kernel-study
     env:
-      MNCS_LIBRARY_PATH: ${{ github.workspace }}/mncs-language/library
+      MNCS_LIBRARY_PATH: ${{ github.workspace }}/mncs-stdlib/library
     steps:
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -109,6 +116,13 @@ jobs:
           ref: ${{ steps.language-lock.outputs.revision }}
           path: mncs-language
           fetch-depth: 1
+          persist-credentials: false
+      - name: Check out the canonical library for the pinned executor
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: epi13/mncs-stdlib
+          ref: 4f138275e4b5bb9d813d8b3dcf6758eea7b55988
+          path: mncs-stdlib
           persist-credentials: false
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable

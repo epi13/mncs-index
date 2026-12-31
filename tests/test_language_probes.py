@@ -28,14 +28,14 @@ BACKEND = "mncs-research-bytecode"
 def library_dir() -> str:
     if os.environ.get("MNCS_LIBRARY_PATH"):
         return os.environ["MNCS_LIBRARY_PATH"]
-    return os.path.normpath(os.path.join(REPO, "..", "mncs-language", "library"))
+    return os.path.normpath(os.path.join(REPO, "..", "mncs-stdlib", "library"))
 
 
 @pytest.fixture(scope="module")
 def lib() -> str:
     path = library_dir()
     if not os.path.isdir(path):
-        pytest.skip(f"mncs-language library not found: {path}")
+        pytest.skip(f"mncs-stdlib library not found: {path}")
     return path
 
 
