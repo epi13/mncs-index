@@ -1225,7 +1225,7 @@ def build_distributed_snapshot_v2(
     fp_workers: int = 4,
 ) -> tuple[Snapshot, bytes, PartitionPlan, PartitionMerger]:
     """End-to-end distributed build: plan -> execute (with bounded retry) -> native admit -> merge."""
-    corpus = discover_concurrent(root, readers=max(1, fp_workers))
+    corpus = discover_concurrent(root, kernels=kernels, readers=max(1, fp_workers))
     plan, by_id = plan_partitions(
         corpus,
         generation,

@@ -158,7 +158,7 @@ def build_snapshot_v2(
     return snap, data, corpus, bridge
 
 
-def _acquire(root: str, config: BuildConfig) -> CorpusSnapshot:
+def _acquire(root: str, config: BuildConfig, kernels: Kernels) -> CorpusSnapshot:
     """Genuinely concurrent host content acquisition (temporary
     PRESS-backed infra, PRESS-001/002/003): enumeration -> bounded read
     queue -> parallel readers. Deterministic source identity is preserved
@@ -166,6 +166,7 @@ def _acquire(root: str, config: BuildConfig) -> CorpusSnapshot:
     worker/queue budget bounds both this stage and the kernel stage."""
     return discover_concurrent(
         root,
+        kernels=kernels,
         readers=max(1, config.workers),
         queue_size=config.queue_size,
         cancel_event=config.cancel_event,
@@ -178,7 +179,7 @@ def build_snapshot(
     kernels: Kernels,
     config: BuildConfig,
 ) -> tuple[Snapshot, bytes, CorpusSnapshot, Bridge]:
-    corpus = _acquire(root, config)
+    corpus = _acquire(root, config, kernels)
     pipeline = Pipeline(kernels, config)
     results = pipeline.build_all(corpus)
     docs, terms = results_to_records(results)
@@ -213,7 +214,7 @@ def incremental_snapshot(
     Returns (snapshot, canonical_bytes, corpus, change_verdicts) where
     change_verdicts maps path -> MNCS classify_change code.
     """
-    corpus = _acquire(root, config)
+    corpus = _acquire(root, config, kernels)
     old_docs = {d.path: d for d in previous.docs}
     old_terms: dict[str, list[TermRecord]] = {}
     for t in previous.terms:

@@ -215,3 +215,9 @@ def test_query_match_clauses(kernels):
 )
 def test_classify_change(kernels, old_p, old_d, new_p, new_d, expected):
     assert kernels.classify_change(old_p, old_d, new_p, new_d) == expected
+
+
+@pytest.mark.parametrize("ext", [b"", b"mncs", b"md", b"json", b"yaml", b"yml", b"toml",
+                                 b"txt", b"text", b"log", b"zip", b"jsonx", b"mncs-long", b"\xff"])
+def test_extension_admission(kernels, ext):
+    assert kernels.admit_extension(ext) == (not ext or oracles.classify_kind(ext) != 0)

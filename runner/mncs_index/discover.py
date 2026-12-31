@@ -46,9 +46,11 @@ import queue
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import lru_cache
 
-from .errors import BuildCancelled
-from .kernels import ADMITTED_EXTENSIONS
+from .bridge import Bridge
+from .errors import BuildCancelled, BuildFailed
+from .kernels import Kernels
 from .model import check_path_safe, crc32_of, discovery_id
 
 MAX_FILE_BYTES = 64 * 1024 * 1024
@@ -92,7 +94,7 @@ def _extension(name: str) -> str:
     return base.rsplit(".", 1)[-1].lower()
 
 
-def enumerate_corpus(root: str) -> tuple[list[tuple[str, str]], int]:
+def enumerate_corpus(root: str, *, kernels: Kernels | None = None) -> tuple[list[tuple[str, str]], int]:
     """Walk `root`, return (sorted admitted [(rel, full)], skipped).
 
     Single-threaded metadata pass only: no file content is read here, so
@@ -103,6 +105,17 @@ def enumerate_corpus(root: str) -> tuple[list[tuple[str, str]], int]:
     """
     if not os.path.isdir(root):
         raise DiscoveryError(f"corpus root is not a directory: {root}")
+    if kernels is not None:
+        return _enumerate(root, kernels)
+    bridge = Bridge()
+    try:
+        return _enumerate(root, Kernels(bridge))
+    finally:
+        bridge.close()
+
+
+def _enumerate(root: str, kernels: Kernels) -> tuple[list[tuple[str, str]], int]:
+    admits = lru_cache(maxsize=256)(kernels.admit_extension)
     admitted: list[tuple[str, str]] = []
     skipped = 0
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
@@ -120,7 +133,11 @@ def enumerate_corpus(root: str) -> tuple[list[tuple[str, str]], int]:
                 raise DiscoveryError(
                     f"path cannot be canonicalized: {rel!r}: {exc}"
                 )
-            if _extension(rel) not in ADMITTED_EXTENSIONS:
+            try:
+                accepted = admits(_extension(rel).encode("utf-8"))
+            except Exception as exc:
+                raise BuildFailed(f"extension admission failed for {rel!r}: {exc}") from exc
+            if not accepted:
                 skipped += 1
                 continue
             admitted.append((rel, full))
@@ -155,6 +172,7 @@ def discover(root: str) -> CorpusSnapshot:
 def discover_concurrent(
     root: str,
     *,
+    kernels: Kernels | None = None,
     readers: int = 4,
     queue_size: int = 64,
     cancel_event: threading.Event | None = None,
@@ -171,7 +189,7 @@ def discover_concurrent(
     """
     if cancel_event is not None and cancel_event.is_set():
         raise BuildCancelled("cancel requested")
-    admitted, skipped = enumerate_corpus(root)
+    admitted, skipped = enumerate_corpus(root, kernels=kernels)
     if cancel_event is not None and cancel_event.is_set():
         raise BuildCancelled("cancel requested")
     if not admitted:

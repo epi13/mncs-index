@@ -35,8 +35,8 @@ def test_watch_detects_hint_collision(kernels, tmp_path, monkeypatch):
 
     real_acquire = watch_mod._acquire
 
-    def blind_acquire(root, config):
-        found = real_acquire(root, config)
+    def blind_acquire(root, config, kernels):
+        found = real_acquire(root, config, kernels)
         for it in found.items:
             if it.path in base_crc:
                 it.crc = base_crc[it.path]

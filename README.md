@@ -99,6 +99,11 @@ Suite map:
 
 ## How the pieces fit
 
+Discovery calls the MNCS kind kernel before opening files. It admits
+extensionless names and recognized suffixes, caching decisions for each
+walk. Builds and watchers reuse their kernel bridge. Standalone discovery
+also needs an MNCS executor, either embedded or via the CLI.
+
 ```text
 corpus files
     |
@@ -127,10 +132,10 @@ canonical merge (sort by the MNCS-specified rule; PRESS-005)
 |-------|----------|----------|
 | Content digest fold + tree combine | MNCS (`src/digest.mncs`) | kernel + differential tests |
 | Byte classes, token validity/digests | MNCS (`src/scan.mncs`) | kernel + differential tests |
-| Kind classification | MNCS (`src/kind.mncs`) | kernel tests |
+| Discovery admission and kind classification | MNCS (`src/kind.mncs`) | kernel tests |
 | Ordering, matching, change verdicts | MNCS (`src/order.mncs`) | kernel + differential tests |
 | Watch quiet periods, validation cadence and publication decisions | MNCS (`src/watch.mncs`) | cadence, hint collision and mutation tests |
-| Discovery, threads, queues, merge scale-out, SHA-256, store, CLI | Python (temporary) | labeled per-module; PRESS-001/002/003/006 |
+| Filesystem traversal and reads, threads, queues, merge scale-out, SHA-256, store, CLI | Python (temporary) | labeled per-module; PRESS-001/002/003/006 |
 
 Host scale-out code that mirrors an MNCS rule (lexicographic sort,
 substring search beyond 8 B, token splitting) is differentially tested

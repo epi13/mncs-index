@@ -100,3 +100,10 @@ fn classify_kind(ext: [byte; up_to 8], length: u64) -> (result: u64) {
     }
     return 0;
 }
+
+// Extensionless names are admitted at rank zero. The adapter sends the
+// original length separately so a truncated suffix cannot become a match.
+fn admit_extension(ext: [byte; up_to 8], length: u64) -> (result: bool) {
+    if length != ext.len { return false; }
+    return length == 0 || classify_kind(ext, length) != 0;
+}

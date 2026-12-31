@@ -49,13 +49,6 @@ KIND_NAMES = {
 }
 TERM_KIND = 100
 
-# File extensions admitted to the corpus (lowercased, without dot).
-# Anything else is skipped at discovery, never indexed as unknown: the
-# unknown rank exists for explicit extensionless/odd names.
-ADMITTED_EXTENSIONS = frozenset(
-    {"mncs", "md", "json", "toml", "yaml", "yml", "txt", "text", "log", ""}
-)
-
 
 class Kernels:
     def __init__(self, bridge: Bridge):
@@ -193,6 +186,11 @@ class Kernels:
         return hit
 
     # -- kind.v1 ------------------------------------------------------------
+    def admit_extension(self, ext: bytes) -> bool:
+        return self.b.call_bool(
+            KIND_SRC, KIND_MOD, "admit_extension", [seq_bytes(ext[:8]), u64(len(ext))]
+        )
+
     def classify_kind(self, ext: bytes) -> int:
         with self._lock:
             hit = self._kind.get(ext)

@@ -80,7 +80,7 @@ class Watcher:
         while not self._stop.is_set():
             # Same concurrent acquisition stage as production builds, so
             # watch pressure resembles the eventual MNCS design.
-            corpus = _acquire(self.root, self.config)
+            corpus = _acquire(self.root, self.config, self.kernels)
             hint = (corpus.snapshot_id, len(corpus.items))
             poll = self.kernels.watch_poll(
                 hint == last_hint, stable, quiet_windows, self.quiet_polls, self.validate_every
