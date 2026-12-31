@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from .bridge import Bridge
 from .discover import CorpusSnapshot, FileItem as CorpusItem, discover_concurrent
 from .extract import (
     FileRich,
@@ -606,7 +607,7 @@ class PartitionMerger:
 
 # Self-contained pure-Python portable worker script executed inside Fabric
 # bubblewrap containment (`@python`, `DECLARED_OFFLINE`). Implements the exact
-# mathematical specification of `src/{digest,scan,kind,extract}.mncs` so remote
+# mathematical specification of `src/{digest,scan,extract}.mncs` so remote
 # workers without the 18 MiB local `libmncs_embed.so` produce byte-identical
 # `mncs.partition.output/1` envelopes verified by the coordinator's native MNCS
 # `partition.mncs` admission kernel and `finalize_v2`.
@@ -679,13 +680,7 @@ def tree_combine(leaves: list[int]) -> int:
 
 
 def classify_byte(b: int) -> int:
-    if b == 10:
-        return 1
-    if b in (9, 13, 32):
-        return 2
-    if (65 <= b <= 90) or (97 <= b <= 122) or (48 <= b <= 57) or b == 95:
-        return 3
-    return 4
+    return BYTE_CLASSES[b]
 
 
 def is_symbol_token(tok: bytes) -> bool:
@@ -711,41 +706,17 @@ def leaf_window(chunk: bytes) -> tuple[int, int, int, bool]:
     in_word = False
     for b in chunk:
         state = fnv_step(state, b)
-        if b == 10:
+        category = classify_byte(b)
+        if category == 1:
             lines += 1
             in_word = False
-        elif b in (9, 13, 32):
+        elif category == 2:
             in_word = False
         else:
             if not in_word:
                 words += 1
                 in_word = True
     return state, words, lines, in_word
-
-
-def classify_kind(ext: bytes) -> int:
-    table = {
-        b"mncs": 1,
-        b"md": 2,
-        b"json": 3,
-        b"toml": 4,
-        b"yaml": 5,
-        b"yml": 5,
-        b"txt": 6,
-        b"text": 6,
-        b"log": 7,
-    }
-    return table.get(ext, 0)
-
-
-def path_extension(path: str) -> bytes:
-    name = path.rsplit("/", 1)[-1]
-    ext = (
-        name.rsplit(".", 1)[-1].lower().encode()
-        if "." in name and not name.startswith(".")
-        else b""
-    )
-    return b"" if len(ext) > 8 else ext
 
 
 def classify_decl(line: bytes) -> int:
@@ -849,8 +820,7 @@ def extract_links_from_line(line: bytes) -> list[bytes]:
     return out
 
 
-def process_file(path: str, data: bytes) -> tuple[dict, list[dict], dict]:
-    kind = classify_kind(path_extension(path))
+def process_file(path: str, data: bytes, kind: int) -> tuple[dict, list[dict], dict]:
     windows = [data[o : o + 64] for o in range(0, len(data), 64)]
     if not windows:
         digest = FNV_BASIS
@@ -864,7 +834,7 @@ def process_file(path: str, data: bytes) -> tuple[dict, list[dict], dict]:
         for w in windows:
             st, wc, lc, op = leaf_window(w)
             states.append(st)
-            first_is_word = classify_byte(w[0]) >= 3
+            first_is_word = classify_byte(w[0]) not in (1, 2)  # punctuation also continues a word
             words += wc - (1 if (prev_open and first_is_word) else 0)
             lines_cnt += lc
             prev_open = op
@@ -982,14 +952,13 @@ def process_file(path: str, data: bytes) -> tuple[dict, list[dict], dict]:
     return doc_wire, terms_wire, rich_wire
 
 
-def main() -> int:
-    payload = json.loads(Path("partition_input.json").read_text("utf-8"))
+def main(payload: dict) -> int:
     docs = []
     terms = []
     file_rich = []
     for entry in sorted(payload["files"], key=lambda e: e["path"]):
         raw = base64.b64decode(entry["data_b64"])
-        d, t, r = process_file(entry["path"], raw)
+        d, t, r = process_file(entry["path"], raw, entry["kind"])
         docs.append(d)
         terms.extend(t)
         file_rich.append(r)
@@ -1040,8 +1009,31 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    payload = json.loads(Path("partition_input.json").read_text("utf-8"))
+    BYTE_CLASSES = bytes(payload["byte_classes"])
+    if len(BYTE_CLASSES) != 256:
+        raise ValueError("incomplete MNCS byte classification table")
+    raise SystemExit(main(payload))
 '''
+
+
+def _partition_inputs(items: list[CorpusItem], kernels: Kernels | None = None) -> dict[str, Any]:
+    """Bind native byte classes and kind ranks to the same manifest as the offline worker and data."""
+    if kernels is None:
+        bridge = Bridge()
+        try:
+            return _partition_inputs(items, Kernels(bridge))
+        finally:
+            bridge.close()
+    files = [
+        {
+            "path": it.path,
+            "kind": kernels.classify_kind(path_extension(it.path)),
+            "data_b64": base64.b64encode(it.data).decode("ascii"),
+        }
+        for it in sorted(items, key=lambda x: x.path)
+    ]
+    return {"files": files, "byte_classes": kernels.byte_class_table()}
 
 
 def execute_partition_via_fabric(
@@ -1049,6 +1041,7 @@ def execute_partition_via_fabric(
     spec: PartitionSpec,
     items: list[CorpusItem],
     *,
+    kernels: Kernels | None = None,
     worker_id: str | None = None,
     timeout_seconds: int = 30,
     output_limit_bytes: int = 1_048_576,
@@ -1080,13 +1073,7 @@ def execute_partition_via_fabric(
             "dependency_digest": spec.dependency_digest,
             "max_rows": spec.max_rows,
             "worker_id": worker_id or "fabric-worker",
-            "files": [
-                {
-                    "path": it.path,
-                    "data_b64": base64.b64encode(it.data).decode("ascii"),
-                }
-                for it in sorted(items, key=lambda x: x.path)
-            ],
+            **_partition_inputs(items, kernels),
         }
         (bundle_dir / "partition_input.json").write_bytes(
             _canonical_json_bytes(partition_input)

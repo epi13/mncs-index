@@ -249,6 +249,7 @@ def test_hermetic_fabric_partition_execution_matches_local_canonical(kernels, tm
             client,
             spec,
             items,
+            kernels=kernels,
             consumer_context=ConsumerContext(
                 "mncs-index-phase4d",
                 spec.plan_digest,
@@ -347,10 +348,9 @@ def test_live_embedded_store_incremental_sync_mr_v2_and_pj_v1(tmp_path):
 
 def test_overlong_symbol_and_high_token_count_worker_parity(kernels, tmp_path):
     """Phase V-0.3 regression: >32B dotted symbol segments and >256-token files match byte-for-byte."""
-    import base64
     import json
     import subprocess
-    from mncs_index.distributed import FABRIC_PARTITION_WORKER_SOURCE
+    from mncs_index.distributed import FABRIC_PARTITION_WORKER_SOURCE, _partition_inputs
 
     corpus_dir = tmp_path / "corpus"
     corpus_dir.mkdir()
@@ -363,6 +363,9 @@ def test_overlong_symbol_and_high_token_count_worker_parity(kernels, tmp_path):
         "  return 1\n"
         "}\n"
     )
+    for ext in ("MD", "json", "toml", "yml", "yaml", "text", "txt", "log"):
+        (corpus_dir / f"sample.{ext}").write_bytes(b"example")
+    (corpus_dir / "bytes.log").write_bytes(bytes(range(256)))
     (corpus_dir / "large_tokens.mncs").write_text(content, encoding="utf-8")
 
     local_snap, local_bytes, corpus, _ = build_snapshot_v2(
@@ -385,13 +388,7 @@ def test_overlong_symbol_and_high_token_count_worker_parity(kernels, tmp_path):
                 "dependency_digest": spec.dependency_digest,
                 "max_rows": spec.max_rows,
                 "worker_id": "parity-test",
-                "files": [
-                    {
-                        "path": it.path,
-                        "data_b64": base64.b64encode(it.data).decode("ascii"),
-                    }
-                    for it in sorted(by_id[spec.partition_id], key=lambda x: x.path)
-                ],
+                **_partition_inputs(by_id[spec.partition_id]),
             }
         ),
         encoding="utf-8",
