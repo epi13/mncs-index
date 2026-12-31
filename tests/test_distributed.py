@@ -365,6 +365,10 @@ def test_overlong_symbol_and_high_token_count_worker_parity(kernels, tmp_path):
     )
     for ext in ("MD", "json", "toml", "yml", "yaml", "text", "txt", "log"):
         (corpus_dir / f"sample.{ext}").write_bytes(b"example")
+    (corpus_dir / "prefixes.mncs").write_bytes(
+        b"module\talpha\n  fn work\nrecord\tEntry\nuse other.name\nfnx bad\nrecord\vbad")
+    (corpus_dir / "prefixes.md").write_bytes(
+        b"# title\n  ###### six\n####### seven\n##\ttab\n###nospace\n")
     (corpus_dir / "bytes.log").write_bytes(bytes(range(256)))
     (corpus_dir / "large_tokens.mncs").write_text(content, encoding="utf-8")
 

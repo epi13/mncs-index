@@ -40,6 +40,7 @@ from typing import Any, Callable
 from .bridge import Bridge
 from .discover import CorpusSnapshot, FileItem as CorpusItem, discover_concurrent
 from .extract import (
+    DECL_BY_CODE,
     FileRich,
     RichTables,
     extract_many,
@@ -630,10 +631,6 @@ COMBINE_SALT = 0x9E3779B97F4A7C15
 
 _NAME_RE = re.compile(rb"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
 _SYM_CONT = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.")
-_DECL_KEYWORDS = {1: b"module", 2: b"fn", 3: b"record", 4: b"use"}
-_DECL_BY_CODE = {1: "module", 2: "fn", 3: "record", 4: "use"}
-
-
 def _canonical_json_bytes(obj):
     return json.dumps(obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
@@ -719,31 +716,11 @@ def leaf_window(chunk: bytes) -> tuple[int, int, int, bool]:
     return state, words, lines, in_word
 
 
-def classify_decl(line: bytes) -> int:
-    def starts_kw(kw: bytes) -> bool:
-        if len(line) <= len(kw) or not line.startswith(kw):
-            return False
-        nxt = line[len(kw)]
-        return nxt in (32, 9)
-
-    if starts_kw(b"module"):
-        return 1
-    if starts_kw(b"fn"):
-        return 2
-    if starts_kw(b"record"):
-        return 3
-    if starts_kw(b"use"):
-        return 4
-    return 0
-
-
-def heading_level(line: bytes) -> int:
-    hashes = 0
-    while hashes < len(line) and line[hashes] == 35:
-        hashes += 1
-    if 1 <= hashes <= 6 and hashes < len(line) and line[hashes] == 32:
-        return hashes
-    return 0
+def prefix_value(line: bytes, rules: tuple, default):
+    for prefix, value in rules:
+        if line.startswith(prefix):
+            return value
+    return default
 
 
 def is_press_id(tok: bytes) -> bool:
@@ -896,13 +873,11 @@ def process_file(path: str, data: bytes, kind: int) -> tuple[dict, list[dict], d
             continue
         prefix = trimmed[:64]
         if kind == 1:
-            code = classify_decl(prefix)
-            if code in _DECL_BY_CODE:
-                kw = _DECL_KEYWORDS[code]
-                rest = trimmed[len(kw) :].lstrip(b" \t")
+            sym = prefix_value(prefix, DECLARATIONS, None)
+            if sym is not None:
+                rest = trimmed[len(sym) :].lstrip(b" \t")
                 name = take_dotted_name(rest)
                 if name is not None:
-                    sym = _DECL_BY_CODE[code]
                     name_s = name.decode("ascii")
                     syms.append([lineno, sym, name_s, fold_bytes(name)])
                     if sym == "use":
@@ -911,7 +886,7 @@ def process_file(path: str, data: bytes, kind: int) -> tuple[dict, list[dict], d
                     else:
                         rels.append(["defines", name_s])
         elif kind == 2:
-            lvl = heading_level(prefix)
+            lvl = prefix_value(prefix, HEADINGS, 0)
             if lvl > 0:
                 title_bytes = trimmed[lvl + 1 :]
                 try:
@@ -1010,6 +985,8 @@ def main(payload: dict) -> int:
 
 if __name__ == "__main__":
     payload = json.loads(Path("partition_input.json").read_text("utf-8"))
+    DECLARATIONS = tuple((k.encode("ascii"), v) for k, v in payload["declarations"])
+    HEADINGS = tuple((k.encode("ascii"), v) for k, v in payload["headings"])
     BYTE_CLASSES = bytes(payload["byte_classes"])
     if len(BYTE_CLASSES) != 256:
         raise ValueError("incomplete MNCS byte classification table")
@@ -1033,7 +1010,25 @@ def _partition_inputs(items: list[CorpusItem], kernels: Kernels | None = None) -
         }
         for it in sorted(items, key=lambda x: x.path)
     ]
-    return {"files": files, "byte_classes": kernels.byte_class_table()}
+    # Probe the output vocabulary and ASCII whitespace through the same
+    # kernels as local extraction. Bundle only accepted prefixes, once per
+    # partition, so a worker needs neither a compiler nor per-line metadata.
+    separators = " \t\r\n\v\f"
+    declarations = []
+    headings = []
+    for separator in separators:
+        for keyword in DECL_BY_CODE.values():
+            prefix = keyword + separator
+            code = kernels.classify_decl(prefix.encode("ascii"))
+            if code:
+                declarations.append((prefix, DECL_BY_CODE[code]))
+        for width in range(1, 64):
+            prefix = "#" * width + separator
+            level = kernels.heading_level(prefix.encode("ascii"))
+            if level:
+                headings.append((prefix, level))
+    return {"files": files, "byte_classes": kernels.byte_class_table(),
+            "declarations": declarations, "headings": headings}
 
 
 def execute_partition_via_fabric(
